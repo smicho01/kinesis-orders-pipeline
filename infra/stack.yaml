@@ -5,8 +5,14 @@ Parameters:
   ProjectName:
     Type: String
     Default: kinesis-orders-pipeline
+  BigOrderThreshold:
+    Type: Number
+    Default: 500
+    Description: Orders with a total at or above this value are logged as BIG_ORDER by the consumer Lambda.
 
 Resources:
+
+  # Kinesis Data Stream receiving order events from the API.
   OrdersStream:
     Type: AWS::Kinesis::Stream
     Properties:
@@ -16,8 +22,61 @@ Resources:
       StreamModeDetails:
         StreamMode: PROVISIONED
 
+  # Execution role assumed by the consumer Lambda.
+  # The managed policy allows reading from Kinesis and writing CloudWatch logs.
+  ConsumerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaKinesisExecutionRole
+
+  # Log group created up front so log retention is managed by the stack.
+  ConsumerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${ProjectName}-consumer
+      RetentionInDays: 7
+
+  ConsumerFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ConsumerLogGroup
+    Properties:
+      FunctionName: !Sub ${ProjectName}-consumer
+      Description: Reads order events from Kinesis and logs big orders.
+      Runtime: python3.13
+      Handler: handler.handler
+      Code: ../lambda/consumer
+      Role: !GetAtt ConsumerRole.Arn
+      MemorySize: 128
+      Timeout: 30
+      Environment:
+        Variables:
+          BIG_ORDER_THRESHOLD: !Ref BigOrderThreshold
+
+  # Connects the stream to the function: Lambda polls the shard and invokes
+  # the function with batches of records.
+  ConsumerEventSourceMapping:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !GetAtt OrdersStream.Arn
+      FunctionName: !Ref ConsumerFunction
+      StartingPosition: LATEST
+      BatchSize: 100
+      MaximumBatchingWindowInSeconds: 5
+      MaximumRetryAttempts: 3
+      BisectBatchOnFunctionError: true
+
 Outputs:
   StreamName:
     Value: !Ref OrdersStream
   StreamArn:
     Value: !GetAtt OrdersStream.Arn
+  ConsumerFunctionName:
+    Value: !Ref ConsumerFunction
