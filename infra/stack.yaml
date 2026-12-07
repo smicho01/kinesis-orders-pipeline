@@ -1,4 +1,23 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Kinesis Orders Pipeline - streaming order events through Kinesis, Firehose and Athena.
+
 Parameters:
   ProjectName:
     Type: String
     Default: kinesis-orders-pipeline
+
+Resources:
+  OrdersStream:
+    Type: AWS::Kinesis::Stream
+    Properties:
+      Name: !Sub ${ProjectName}-stream
+      ShardCount: 1
+      RetentionPeriodHours: 24
+      StreamModeDetails:
+        StreamMode: PROVISIONED
+
+Outputs:
+  StreamName:
+    Value: !Ref OrdersStream
+  StreamArn:
+    Value: !GetAtt OrdersStream.Arn

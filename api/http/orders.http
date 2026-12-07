@@ -1,0 +1,68 @@
+### Health check
+    GET {{baseUrl}}/actuator/health
+
+> {%
+    client.test("Application is UP", () => {
+        client.assert(response.status === 200, "Expected 200");
+        client.assert(response.body.status === "UP", "Expected status UP");
+    });
+%}
+
+### Create order
+POST {{baseUrl}}/api/orders
+Content-Type: application/json
+
+{
+  "customerId": "customer-001",
+  "product": "Chef Knife",
+  "category": "kitchen",
+  "quantity": 2,
+  "unitPrice": 59.90,
+  "country": "gb"
+}
+
+> {%
+    client.test("Order accepted and stored in Kinesis", () => {
+        client.assert(response.status === 202, "Expected 202");
+        client.assert(response.body.shardId.startsWith("shardId-"), "Missing shard id");
+    });
+    client.global.set("lastSequenceNumber", response.body.sequenceNumber);
+%}
+
+### Create big order (total above 500, useful later for the Lambda alert)
+POST {{baseUrl}}/api/orders
+Content-Type: application/json
+
+{
+  "customerId": "customer-002",
+  "product": "4K Monitor",
+  "category": "electronics",
+  "quantity": 3,
+  "unitPrice": 329.00,
+  "country": "PL"
+}
+
+> {%
+    client.test("Big order accepted", () => {
+        client.assert(response.status === 202, "Expected 202");
+    });
+%}
+
+### Create invalid order
+POST {{baseUrl}}/api/orders
+Content-Type: application/json
+
+{
+  "customerId": "",
+  "product": "X",
+  "category": "y",
+  "quantity": 0,
+  "unitPrice": 1,
+  "country": "GB"
+}
+
+> {%
+    client.test("Validation rejects the order", () => {
+        client.assert(response.status === 400, "Expected 400");
+    });
+%}
