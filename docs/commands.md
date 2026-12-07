@@ -1,58 +1,58 @@
-# Commands
+## Kinesis Data Stream
 
-AWS CLI commands used in this project, grouped by step.
-All commands are run from the repository root. Region: `eu-west-2`.
+### Send a single record
 
-## CloudFormation
-
-### Validate the template
-
-Checks syntax and structure only. Wrong property names are caught at deploy time.
+`--partition-key` decides which shard receives the record (MD5 hash of the key).
+The same key always goes to the same shard, which keeps ordering per key.
+`--cli-binary-format raw-in-base64-out` lets you pass plain text; without it
+AWS CLI v2 expects `--data` to be base64-encoded already.
 
 ```bash
-aws cloudformation validate-template \
-  --template-body file://infra/stack.yaml \
+aws kinesis put-record \
+  --stream-name kinesis-orders-pipeline-stream \
+  --partition-key customer-001 \
+  --data '{"orderId":"1","customerId":"customer-001","product":"Chef Knife","total":59.90}' \
+  --cli-binary-format raw-in-base64-out \
   --region eu-west-2
 ```
 
-### Deploy the stack
+Response fields:
+- `ShardId` - shard that stored the record
+- `SequenceNumber` - position of the record in that shard, increasing over time
 
-Creates the stack if it does not exist, otherwise updates it via a change set.
+### Send a record from a JSON file
+
+Handy for bigger payloads. The file content is sent as the record data.
 
 ```bash
-aws cloudformation deploy \
-  --stack-name kinesis-orders-pipeline \
-  --template-file infra/stack.yaml \
+aws kinesis put-record \
+  --stream-name kinesis-orders-pipeline-stream \
+  --partition-key customer-003 \
+  --data fileb://sample-order.json \
   --region eu-west-2
 ```
 
-### Show stack status and outputs
+`fileb://` reads the file as raw bytes, so no base64 flag is needed.
+
+### Send several records in one call
+
+`put-records` accepts up to 500 records per call. It is not all-or-nothing:
+check `FailedRecordCount` in the response.
 
 ```bash
-aws cloudformation describe-stacks \
-  --stack-name kinesis-orders-pipeline \
-  --region eu-west-2 \
-  --query "Stacks[0].[StackStatus, Outputs]"
+aws kinesis put-records \
+  --stream-name kinesis-orders-pipeline-stream \
+  --records \
+    'Data={"orderId":"10","customerId":"customer-004","total":12.50},PartitionKey=customer-004' \
+    'Data={"orderId":"11","customerId":"customer-005","total":99.00},PartitionKey=customer-005' \
+  --cli-binary-format raw-in-base64-out \
+  --region eu-west-2
 ```
 
-### Show stack events
-
-Read from the bottom up. On failure, check `ResourceStatusReason`.
+### Check stream status
 
 ```bash
-aws cloudformation describe-stack-events \
-  --stack-name kinesis-orders-pipeline \
-  --region eu-west-2 \
-  --query "StackEvents[].[LogicalResourceId, ResourceStatus, ResourceStatusReason]" \
-  --output table
-```
-
-### Delete the stack
-
-Removes every resource created by the template.
-
-```bash
-aws cloudformation delete-stack \
-  --stack-name kinesis-orders-pipeline \
+aws kinesis describe-stream-summary \
+  --stream-name kinesis-orders-pipeline-stream \
   --region eu-west-2
 ```
