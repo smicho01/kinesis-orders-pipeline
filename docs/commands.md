@@ -1,44 +1,44 @@
 # Commands
- 
-AWS CLI commands used in this project, grouped by step.
-All commands are run from the repository root. Region: `eu-west-2`.
- 
+
+AWS CLI and API commands used in this project, grouped by area.
+All commands are run from the repository root unless stated otherwise. Region: `eu-west-2`.
+
 ## CloudFormation
- 
+
 ### Validate the template
- 
+
 Checks syntax and structure only. Wrong property names are caught at deploy time.
- 
+
 ```bash
 aws cloudformation validate-template \
   --template-body file://infra/stack.yaml \
   --region eu-west-2
 ```
- 
+
 ### Deploy the stack
- 
+
 Creates the stack if it does not exist, otherwise updates it via a change set.
- 
+
 ```bash
 aws cloudformation deploy \
   --stack-name kinesis-orders-pipeline \
   --template-file infra/stack.yaml \
   --region eu-west-2
 ```
- 
+
 ### Show stack status and outputs
- 
+
 ```bash
 aws cloudformation describe-stacks \
   --stack-name kinesis-orders-pipeline \
   --region eu-west-2 \
   --query "Stacks[0].[StackStatus, Outputs]"
 ```
- 
+
 ### Show stack events
- 
+
 Read from the bottom up. On failure, check `ResourceStatusReason`.
- 
+
 ```bash
 aws cloudformation describe-stack-events \
   --stack-name kinesis-orders-pipeline \
@@ -46,34 +46,34 @@ aws cloudformation describe-stack-events \
   --query "StackEvents[].[LogicalResourceId, ResourceStatus, ResourceStatusReason]" \
   --output table
 ```
- 
+
 ### Delete the stack
- 
+
 Removes every resource created by the template.
- 
+
 ```bash
 aws cloudformation delete-stack \
   --stack-name kinesis-orders-pipeline \
   --region eu-west-2
 ```
- 
+
 ## Kinesis Data Stream
- 
+
 ### Check stream status
- 
+
 ```bash
 aws kinesis describe-stream-summary \
   --stream-name kinesis-orders-pipeline-stream \
   --region eu-west-2
 ```
- 
+
 ### Send a single record
- 
+
 `--partition-key` decides which shard receives the record (MD5 hash of the key).
 The same key always goes to the same shard, which keeps ordering per key.
 `--cli-binary-format raw-in-base64-out` lets you pass plain text; without it
 AWS CLI v2 expects `--data` to be base64-encoded already.
- 
+
 ```bash
 aws kinesis put-record \
   --stream-name kinesis-orders-pipeline-stream \
@@ -82,15 +82,15 @@ aws kinesis put-record \
   --cli-binary-format raw-in-base64-out \
   --region eu-west-2
 ```
- 
+
 Response fields:
 - `ShardId` - shard that stored the record
 - `SequenceNumber` - position of the record in that shard, increasing over time
- 
+
 ### Send a record from a JSON file
- 
+
 Handy for bigger payloads. The file content is sent as the record data.
- 
+
 ```bash
 aws kinesis put-record \
   --stream-name kinesis-orders-pipeline-stream \
@@ -98,15 +98,15 @@ aws kinesis put-record \
   --data fileb://sample-order.json \
   --region eu-west-2
 ```
- 
+
 `fileb://` reads the file as raw bytes, so no base64 flag is needed.
- 
+
 ### Send several records in one call
- 
+
 `put-records` accepts up to 500 records per call. It is not all-or-nothing:
 check `FailedRecordCount` in the response. Each `Data` value is the record
 payload as a string, so the inner JSON quotes are escaped.
- 
+
 ```bash
 aws kinesis put-records \
   --stream-name kinesis-orders-pipeline-stream \
@@ -117,18 +117,18 @@ aws kinesis put-records \
   --cli-binary-format raw-in-base64-out \
   --region eu-west-2
 ```
- 
+
 ### Read records from a shard
- 
+
 Reading is a two-step process: get a shard iterator (a cursor, valid for 5 minutes),
 then call `get-records` with it. Each response contains `NextShardIterator` for the
 next call. Reading does not remove records.
- 
+
 Iterator types:
 - `TRIM_HORIZON` - from the oldest record still retained
 - `LATEST` - only records arriving after the iterator was created
 - `AT_SEQUENCE_NUMBER` / `AFTER_SEQUENCE_NUMBER` - from a specific record
- 
+
 ```bash
 ITERATOR=$(aws kinesis get-shard-iterator \
   --stream-name kinesis-orders-pipeline-stream \
@@ -137,23 +137,112 @@ ITERATOR=$(aws kinesis get-shard-iterator \
   --region eu-west-2 \
   --query 'ShardIterator' \
   --output text)
- 
+
 aws kinesis get-records \
   --shard-iterator $ITERATOR \
   --region eu-west-2
 ```
- 
-### Read and decode record payloads
- 
-`Data` is returned base64-encoded.
- 
+
+A single `get-records` call may return only part of the shard. Keep calling with
+`NextShardIterator` until `MillisBehindLatest` is `0` (see the script below).
+
+### Read and decode record payloads (single call)
+
+`Data` is returned base64-encoded. Each record must be decoded separately:
+base64 padding (`=`) at the end of one record would make a single `base64 -d`
+call stop and silently drop the remaining records.
+
 ```bash
 aws kinesis get-records \
   --shard-iterator $ITERATOR \
   --region eu-west-2 \
   --query 'Records[].Data' \
-  --output text | tr '\t' '\n' | base64 -d
+  --output text | tr '\t' '\n' | while read -r record; do echo "$record" | base64 -d; echo; done
 ```
- 
+
 If you get `ExpiredIteratorException`, fetch a new iterator.
- 
+
+### Read the whole shard
+
+Follows `NextShardIterator` until it catches up with the newest record. Requires `jq`.
+
+```bash
+./scripts/read-stream.sh
+```
+
+### Read a specific record by sequence number
+
+`AT_SEQUENCE_NUMBER` positions the iterator exactly on a known record.
+Consumers use `AFTER_SEQUENCE_NUMBER` with their last checkpoint to resume after a restart.
+
+```bash
+ITERATOR=$(aws kinesis get-shard-iterator \
+  --stream-name kinesis-orders-pipeline-stream \
+  --shard-id shardId-000000000000 \
+  --shard-iterator-type AT_SEQUENCE_NUMBER \
+  --starting-sequence-number <sequence-number> \
+  --region eu-west-2 \
+  --query 'ShardIterator' \
+  --output text)
+
+aws kinesis get-records \
+  --shard-iterator $ITERATOR \
+  --limit 1 \
+  --region eu-west-2 \
+  --query 'Records[].Data' \
+  --output text | base64 -d
+```
+
+## Spring Boot API
+
+### Generate the project skeleton (one-off)
+
+```bash
+curl https://start.spring.io/starter.zip \
+  -d type=maven-project \
+  -d language=java \
+  -d javaVersion=21 \
+  -d groupId=com.severinu \
+  -d artifactId=kinesis-orders-api \
+  -d name=kinesis-orders-api \
+  -d packageName=com.severinu.kinesisorders \
+  -d dependencies=web,validation,actuator \
+  -d baseDir=api \
+  -o api.zip
+```
+
+### Run locally
+
+Uses the local AWS profile for credentials. Stream name and region can be
+overridden with `KINESIS_STREAM_NAME` and `AWS_REGION`.
+
+```bash
+cd api
+./mvnw spring-boot:run
+```
+
+### Health check
+
+```bash
+curl http://localhost:8080/actuator/health
+```
+
+### Send an order
+
+Returns 202 Accepted with the shard id and sequence number of the Kinesis record.
+
+```bash
+curl -i -X POST http://localhost:8080/api/orders \
+  -H "Content-Type: application/json" \
+  -d '{"customerId":"customer-001","product":"Chef Knife","category":"kitchen","quantity":2,"unitPrice":59.90,"country":"gb"}'
+```
+
+### Send an invalid order
+
+Expect 400 Bad Request; nothing is sent to Kinesis.
+
+```bash
+curl -i -X POST http://localhost:8080/api/orders \
+  -H "Content-Type: application/json" \
+  -d '{"customerId":"","product":"X","category":"y","quantity":0,"unitPrice":1,"country":"GB"}'
+```

@@ -1,0 +1,8 @@
+spring:
+  application:
+    name: kinesis-orders-api
+
+app:
+  kinesis:
+    stream-name: ${KINESIS_STREAM_NAME:kinesis-orders-pipeline-stream}
+    region: ${AWS_REGION:eu-west-2}
