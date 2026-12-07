@@ -6,8 +6,9 @@ spring:
       enabled: true
 
 app:
+  environment: ${APP_ENVIRONMENT:np}
   kinesis:
-    stream-name: ${KINESIS_STREAM_NAME:kinesis-orders-pipeline-stream}
+    stream-name: ${KINESIS_STREAM_NAME:kinesis-orders-pipeline-${app.environment}-stream}
     region: ${AWS_REGION:eu-west-2}
     max-retries: 8
     retry-base-delay: 200ms

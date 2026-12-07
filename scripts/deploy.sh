@@ -1,26 +1,39 @@
 #!/usr/bin/env bash
-# Deploys the project infrastructure, Terraform style: plan, approve, apply.
+# Deploys one environment of the project, Terraform style: plan, approve, apply.
 #
-# For each stack (bootstrap first, then the main stack) the script creates a
+# Environments and their settings live in infra/environments.json. For each stack
+# (the shared bootstrap stack first, then the environment stack) the script creates a
 # CloudFormation change set, shows every planned change, highlights deletions and
-# replacements in red, and executes the change set only after you type "yes".
+# replacements in red, and executes the change set only after approval.
 # Stacks without changes are skipped.
 #
 # Usage:
-#   ./scripts/deploy.sh                    # interactive
-#   ./scripts/deploy.sh --auto-approve     # no questions, for CI
-#   BIG_ORDER_THRESHOLD=300 ./scripts/deploy.sh
+#   ./scripts/deploy.sh np
+#   ./scripts/deploy.sh pr                  # protected: type "pr" to approve
+#   ./scripts/deploy.sh np --auto-approve   # no questions, for CI (not allowed for protected)
 set -euo pipefail
 
+# shellcheck source=lib/common.sh
 source "$(dirname "$0")/lib/common.sh"
 
+usage() {
+  echo "Usage: $0 <environment> [--auto-approve]"
+  echo "Environments: $(environment_names | paste -sd ' ' -)"
+}
+
 AUTO_APPROVE=false
+ENVIRONMENT_ARG=""
 for arg in "$@"; do
   case "$arg" in
     --auto-approve) AUTO_APPROVE=true ;;
-    *) error "Unknown argument: $arg"; exit 1 ;;
+    -h|--help) usage; exit 0 ;;
+    -*) error "Unknown option: $arg"; usage; exit 1 ;;
+    *) ENVIRONMENT_ARG="$arg" ;;
   esac
 done
+
+load_environment "$ENVIRONMENT_ARG"
+guard_auto_approve
 
 cd "$(dirname "$0")/.."
 
@@ -63,10 +76,11 @@ show_plan() {
 }
 
 # Plans and, after approval, applies one stack.
-# Arguments: stack name, template file, then optional "Key=Value" parameters.
+# Arguments: stack name, template file, "protected" flag, environment tag value,
+# then optional "Key=Value" parameters.
 deploy_stack() {
-  local stack="$1" template="$2"
-  shift 2
+  local stack="$1" template="$2" protected="$3" environment_tag="$4"
+  shift 4
   local parameters=()
   for pair in "$@"; do
     parameters+=("ParameterKey=${pair%%=*},ParameterValue=${pair#*=}")
@@ -96,6 +110,7 @@ deploy_stack() {
     --change-set-type "$change_set_type"
     --template-body "file://${template}"
     --capabilities CAPABILITY_IAM
+    --tags "Key=Project,Value=${PROJECT_NAME}" "Key=Environment,Value=${environment_tag}"
     --region "$REGION"
   )
   if (( ${#parameters[@]} > 0 )); then
@@ -126,7 +141,13 @@ deploy_stack() {
       "Review the red lines above before approving."
   fi
 
-  if ! confirm "Apply these changes to stack ${stack}?"; then
+  local expected="yes"
+  if [[ "$protected" == "true" ]]; then
+    production_banner
+    expected="$ENVIRONMENT"
+  fi
+
+  if ! confirm "Apply these changes to stack ${stack}?" "$expected"; then
     aws cloudformation delete-change-set \
       --stack-name "$stack" --change-set-name "$change_set" --region "$REGION"
     if [[ "$change_set_type" == "CREATE" ]]; then
@@ -150,7 +171,9 @@ deploy_stack() {
   success "Stack ${stack} is ready."
 }
 
-deploy_stack "$BOOTSTRAP_STACK" infra/bootstrap.yaml
+info "Environment: ${ENVIRONMENT} (protected: ${PROTECTED})"
+
+deploy_stack "$BOOTSTRAP_STACK" infra/bootstrap.yaml false shared
 
 ARTIFACTS_BUCKET=$(stack_output "$BOOTSTRAP_STACK" ArtifactsBucketName)
 info "Packaging Lambda code into ${ARTIFACTS_BUCKET}"
@@ -160,11 +183,12 @@ aws cloudformation package \
   --output-template-file infra/packaged-stack.yaml \
   --region "$REGION" > /dev/null
 
+# while-read instead of mapfile: macOS ships bash 3.2, which has no mapfile.
 MAIN_PARAMETERS=()
-if [[ -n "${BIG_ORDER_THRESHOLD:-}" ]]; then
-  MAIN_PARAMETERS+=("BigOrderThreshold=${BIG_ORDER_THRESHOLD}")
-fi
-deploy_stack "$MAIN_STACK" infra/packaged-stack.yaml "${MAIN_PARAMETERS[@]+"${MAIN_PARAMETERS[@]}"}"
+while IFS= read -r parameter; do
+  MAIN_PARAMETERS+=("$parameter")
+done < <(environment_parameters)
+deploy_stack "$MAIN_STACK" infra/packaged-stack.yaml "$PROTECTED" "$ENVIRONMENT" "${MAIN_PARAMETERS[@]}"
 
 aws cloudformation describe-stacks \
   --stack-name "$MAIN_STACK" \

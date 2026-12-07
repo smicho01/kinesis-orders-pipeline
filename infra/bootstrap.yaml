@@ -4,11 +4,13 @@ Description: Kinesis Orders Pipeline bootstrap - S3 bucket for deployment artifa
 Resources:
 
   # Receives zipped Lambda code from `aws cloudformation package` before the main
-  # stack is deployed, so it has to live in its own stack.
-  # No BucketName: CloudFormation generates a globally unique name.
+  # stack is deployed, so it has to live in its own stack. Shared by all environments.
+  # Fixed, predictable name: account id and region keep it globally unique, and a
+  # second bootstrap in the same account fails loudly instead of creating a duplicate.
   ArtifactsBucket:
     Type: AWS::S3::Bucket
     Properties:
+      BucketName: !Sub kinesis-orders-pipeline-artifacts-${AWS::AccountId}-${AWS::Region}
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: true

@@ -6,8 +6,18 @@ Deploying and removing the infrastructure is described in [deployment.md](deploy
 
 All commands are run from the repository root unless stated otherwise. Region: `eu-west-2`.
 
+## Choose the environment first
+
+Every resource name contains the environment code (`np`, `pr`, see `infra/environments.json`).
+Set it once per terminal session; the commands below and the API both read it:
+
+```bash
+export APP_ENVIRONMENT=np
+```
+
 ## Contents
 
+- [Choose the environment first](#choose-the-environment-first)
 - [CloudFormation](#cloudformation)
 - [Kinesis Data Stream](#kinesis-data-stream)
   - [Write records](#write-records)
@@ -18,6 +28,8 @@ All commands are run from the repository root unless stated otherwise. Region: `
 - [Firehose and S3](#firehose-and-s3)
 
 ## CloudFormation
+
+Deploying and removing stacks: see [deployment.md](deployment.md).
 
 ### Validate a template
 
@@ -32,7 +44,7 @@ aws cloudformation validate-template --template-body file://infra/bootstrap.yaml
 
 ```bash
 aws cloudformation describe-stacks \
-  --stack-name kinesis-orders-pipeline \
+  --stack-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}" \
   --region eu-west-2 \
   --query "Stacks[0].[StackStatus, Outputs]"
 ```
@@ -43,7 +55,7 @@ Read from the bottom up. On failure, check `ResourceStatusReason`.
 
 ```bash
 aws cloudformation describe-stack-events \
-  --stack-name kinesis-orders-pipeline \
+  --stack-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}" \
   --region eu-west-2 \
   --query "StackEvents[].[LogicalResourceId, ResourceStatus, ResourceStatusReason]" \
   --output table
@@ -53,7 +65,7 @@ aws cloudformation describe-stack-events \
 
 ```bash
 aws cloudformation list-stack-resources \
-  --stack-name kinesis-orders-pipeline \
+  --stack-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}" \
   --region eu-west-2 \
   --query "StackResourceSummaries[].[LogicalResourceId, ResourceType, ResourceStatus]" \
   --output table
@@ -65,7 +77,7 @@ aws cloudformation list-stack-resources \
 
 ```bash
 aws kinesis describe-stream-summary \
-  --stream-name kinesis-orders-pipeline-stream \
+  --stream-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}-stream" \
   --region eu-west-2
 ```
 
@@ -80,7 +92,7 @@ AWS CLI v2 expects `--data` to be base64-encoded already.
 
 ```bash
 aws kinesis put-record \
-  --stream-name kinesis-orders-pipeline-stream \
+  --stream-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}-stream" \
   --partition-key customer-001 \
   --data '{"orderId":"1","customerId":"customer-001","product":"Chef Knife","total":59.90}' \
   --cli-binary-format raw-in-base64-out \
@@ -97,7 +109,7 @@ Response fields:
 
 ```bash
 aws kinesis put-record \
-  --stream-name kinesis-orders-pipeline-stream \
+  --stream-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}-stream" \
   --partition-key customer-003 \
   --data fileb://sample-order.json \
   --region eu-west-2
@@ -111,7 +123,7 @@ payload as a string, so the inner JSON quotes are escaped.
 
 ```bash
 aws kinesis put-records \
-  --stream-name kinesis-orders-pipeline-stream \
+  --stream-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}-stream" \
   --records '[
     {"Data": "{\"orderId\":\"10\",\"customerId\":\"customer-004\",\"total\":12.50}", "PartitionKey": "customer-004"},
     {"Data": "{\"orderId\":\"11\",\"customerId\":\"customer-005\",\"total\":99.00}", "PartitionKey": "customer-005"}
@@ -137,7 +149,7 @@ The easiest way. Follows `NextShardIterator` until `MillisBehindLatest` is `0`.
 Requires `jq`. A shard allows 5 reads per second, so many records take a while.
 
 ```bash
-./scripts/read-stream.sh
+./scripts/read-stream.sh "$APP_ENVIRONMENT"
 ```
 
 #### Get a shard iterator and read one batch
@@ -146,7 +158,7 @@ A single `get-records` call may return only part of the shard.
 
 ```bash
 ITERATOR=$(aws kinesis get-shard-iterator \
-  --stream-name kinesis-orders-pipeline-stream \
+  --stream-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}-stream" \
   --shard-id shardId-000000000000 \
   --shard-iterator-type TRIM_HORIZON \
   --region eu-west-2 \
@@ -179,7 +191,7 @@ Consumers use `AFTER_SEQUENCE_NUMBER` with their last checkpoint to resume after
 
 ```bash
 ITERATOR=$(aws kinesis get-shard-iterator \
-  --stream-name kinesis-orders-pipeline-stream \
+  --stream-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}-stream" \
   --shard-id shardId-000000000000 \
   --shard-iterator-type AT_SEQUENCE_NUMBER \
   --starting-sequence-number <sequence-number> \
@@ -202,11 +214,21 @@ and as a Postman collection in `api/postman/`.
 
 ### Run locally
 
-Uses the local AWS profile for credentials.
+Uses the local AWS profile for credentials. The target environment comes from
+`APP_ENVIRONMENT` (default `np`); the stream name is derived from it as
+`kinesis-orders-pipeline-<env>-stream`. The startup log states the target:
+`Environment: np | Kinesis stream: kinesis-orders-pipeline-np-stream | region: eu-west-2`.
 
 ```bash
 cd api
 ./mvnw spring-boot:run
+```
+
+Another environment:
+
+```bash
+cd api
+APP_ENVIRONMENT=pr ./mvnw spring-boot:run
 ```
 
 ### Override configuration with environment variables
@@ -214,7 +236,14 @@ cd api
 Any property from `application.yml` can be overridden without rebuilding.
 Spring maps `app.kinesis.max-retries` to `APP_KINESIS_MAX_RETRIES`
 (upper case, dots and dashes replaced with underscores).
-Stream name and region also have dedicated variables: `KINESIS_STREAM_NAME`, `AWS_REGION`.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `APP_ENVIRONMENT` | `np` | Target environment, used to derive the stream name |
+| `KINESIS_STREAM_NAME` | `kinesis-orders-pipeline-<env>-stream` | Overrides the derived stream name |
+| `AWS_REGION` | `eu-west-2` | Region of the stream |
+| `APP_KINESIS_MAX_RETRIES` | `8` | Retries for records rejected by `PutRecords` |
+| `APP_KINESIS_RETRY_BASE_DELAY` | `200ms` | Base delay of the exponential backoff |
 
 ```bash
 cd api
@@ -313,7 +342,7 @@ Shows whether Lambda is polling the stream and how the last batch ended.
 
 ```bash
 aws lambda list-event-source-mappings \
-  --function-name kinesis-orders-pipeline-consumer \
+  --function-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}-consumer" \
   --region eu-west-2 \
   --query "EventSourceMappings[].[State, StateTransitionReason, LastProcessingResult]"
 ```
@@ -323,12 +352,12 @@ aws lambda list-event-source-mappings \
 In the output, `Init Duration` on a `REPORT` line marks a cold start.
 
 ```bash
-aws logs tail /aws/lambda/kinesis-orders-pipeline-consumer --follow --region eu-west-2
+aws logs tail "/aws/lambda/kinesis-orders-pipeline-${APP_ENVIRONMENT}-consumer" --follow --region eu-west-2
 ```
 
 ### CloudWatch Logs Insights
 
-Console: CloudWatch, Logs Insights, log group `/aws/lambda/kinesis-orders-pipeline-consumer`.
+Console: CloudWatch, Logs Insights, log group `/aws/lambda/kinesis-orders-pipeline-<env>-consumer`.
 JSON log lines are parsed automatically, so fields such as `alert`, `product` and
 `totalAmount` can be used directly. Lambda `REPORT` lines expose `@duration`,
 `@billedDuration`, `@initDuration` and `@maxMemoryUsed` (bytes).
@@ -390,7 +419,7 @@ Queries run asynchronously: start the query, then fetch its results.
 
 ```bash
 QUERY_ID=$(aws logs start-query \
-  --log-group-name /aws/lambda/kinesis-orders-pipeline-consumer \
+  --log-group-name "/aws/lambda/kinesis-orders-pipeline-${APP_ENVIRONMENT}-consumer" \
   --start-time $(date -v-2H +%s) \
   --end-time $(date +%s) \
   --query-string 'filter alert = "BIG_ORDER" | stats count() as bigOrders, sum(totalAmount) as revenue by product | sort revenue desc' \
@@ -410,11 +439,11 @@ to S3 when 60 seconds pass or 1 MB is buffered, whichever comes first. Files are
 partitioned by arrival date in UTC: `orders/year=YYYY/month=MM/day=DD/`.
 Each file is newline-delimited JSON (one order per line).
 
-The commands below use the bucket name from the stack outputs:
+The commands below take the bucket name from the outputs of the environment stack:
 
 ```bash
 DATA_BUCKET=$(aws cloudformation describe-stacks \
-  --stack-name kinesis-orders-pipeline \
+  --stack-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}" \
   --region eu-west-2 \
   --query "Stacks[0].Outputs[?OutputKey=='DataBucketName'].OutputValue" \
   --output text)
@@ -449,7 +478,7 @@ done | wc -l
 
 ```bash
 aws firehose describe-delivery-stream \
-  --delivery-stream-name kinesis-orders-pipeline-firehose \
+  --delivery-stream-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}-firehose" \
   --region eu-west-2 \
   --query "DeliveryStreamDescription.[DeliveryStreamStatus, Source.KinesisStreamSourceDescription.KinesisStreamARN]"
 ```

@@ -1,0 +1,22 @@
+{
+  "np": {
+    "protected": false,
+    "parameters": {
+      "ShardCount": 1,
+      "StreamRetentionHours": 24,
+      "BigOrderThreshold": 500,
+      "LogRetentionDays": 7,
+      "DataRetentionDays": 30
+    }
+  },
+  "pr": {
+    "protected": true,
+    "parameters": {
+      "ShardCount": 1,
+      "StreamRetentionHours": 24,
+      "BigOrderThreshold": 500,
+      "LogRetentionDays": 30,
+      "DataRetentionDays": 90
+    }
+  }
+}

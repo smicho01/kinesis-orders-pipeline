@@ -5,13 +5,16 @@
 # so the script keeps following NextShardIterator until MillisBehindLatest is 0,
 # which means it has caught up with the newest record.
 #
-# Usage: ./scripts/read-stream.sh [stream-name] [shard-id]
+# Usage: ./scripts/read-stream.sh <environment> [shard-id]
 # Requires: aws CLI v2, jq
 set -euo pipefail
 
-STREAM_NAME="${1:-kinesis-orders-pipeline-stream}"
+# shellcheck source=lib/common.sh
+source "$(dirname "$0")/lib/common.sh"
+
+load_environment "${1:-}"
+STREAM_NAME="${PROJECT_NAME}-${ENVIRONMENT}-stream"
 SHARD_ID="${2:-shardId-000000000000}"
-REGION="${AWS_REGION:-eu-west-2}"
 
 iterator=$(aws kinesis get-shard-iterator \
   --stream-name "$STREAM_NAME" \

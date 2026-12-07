@@ -1,13 +1,15 @@
 # Deployment
 
 How to deploy, update and remove the AWS infrastructure of Kinesis Orders Pipeline.
-Everything is created by two CloudFormation stacks and two scripts; there are no manual steps.
+Everything is created by CloudFormation stacks and two scripts; there are no manual steps.
 
 ## Contents
 
 - [Prerequisites](#prerequisites)
+- [Environments](#environments)
 - [What gets deployed](#what-gets-deployed)
 - [Deploy](#deploy)
+- [Point the API at an environment](#point-the-api-at-an-environment)
 - [Verify](#verify)
 - [Update](#update)
 - [Destroy](#destroy)
@@ -19,7 +21,8 @@ Everything is created by two CloudFormation stacks and two scripts; there are no
 
 - AWS CLI v2 configured with credentials allowed to manage CloudFormation, IAM, Kinesis,
   Lambda, Firehose, S3 and CloudWatch Logs
-- Bash (macOS or Linux)
+- `jq` (reads the environment map)
+- Bash, including the bash 3.2 shipped with macOS
 - Region: `eu-west-2` by default, override with `AWS_REGION`
 
 Check which account you are about to deploy to:
@@ -28,21 +31,73 @@ Check which account you are about to deploy to:
 aws sts get-caller-identity
 ```
 
+## Environments
+
+Environments are defined in one map, `infra/environments.json`:
+
+```json
+{
+  "np": {
+    "protected": false,
+    "parameters": {
+      "ShardCount": 1,
+      "StreamRetentionHours": 24,
+      "BigOrderThreshold": 500,
+      "LogRetentionDays": 7,
+      "DataRetentionDays": 30
+    }
+  },
+  "pr": {
+    "protected": true,
+    "parameters": { "...": "..." }
+  }
+}
+```
+
+- The key (`np`, `pr`) is the environment code. It appears in every resource name,
+  so environments can share one AWS account and region without name clashes.
+- `parameters` are passed as-is to the CloudFormation template `infra/stack.yaml`.
+  All environments are built from the same template and differ only in these values.
+- `protected: true` marks production-like environments. For them the scripts show a red
+  PRODUCTION banner, require typing the environment name instead of `yes`, and refuse
+  `--auto-approve`.
+
+### Add an environment
+
+Add a key to the map, for example `"uat": { "protected": true, "parameters": { ... } }`,
+and deploy it with `./scripts/deploy.sh uat`. No changes to the template or scripts are needed.
+The code must be 2 to 4 lowercase letters (validated by the template).
+
+### Naming
+
+| Resource | Name |
+|---|---|
+| Stack | `kinesis-orders-pipeline-<env>` |
+| Kinesis stream | `kinesis-orders-pipeline-<env>-stream` |
+| Lambda function | `kinesis-orders-pipeline-<env>-consumer` |
+| Lambda log group | `/aws/lambda/kinesis-orders-pipeline-<env>-consumer` |
+| Firehose | `kinesis-orders-pipeline-<env>-firehose` |
+| Data bucket | `kinesis-orders-pipeline-<env>-data-<account-id>` |
+
+All resources are tagged with `Project=kinesis-orders-pipeline` and `Environment=<env>`,
+so costs can be filtered per environment in AWS Cost Explorer.
+
 ## What gets deployed
 
 | Stack | Template | Resources |
 |---|---|---|
-| `kinesis-orders-pipeline-bootstrap` | `infra/bootstrap.yaml` | S3 bucket for deployment artifacts (packaged Lambda code) |
-| `kinesis-orders-pipeline` | `infra/stack.yaml` | Kinesis Data Stream, Lambda consumer with its role, log group and event source mapping, Firehose with its role, S3 data bucket |
+| `kinesis-orders-pipeline-bootstrap` | `infra/bootstrap.yaml` | S3 bucket `kinesis-orders-pipeline-artifacts-<account-id>-<region>` for deployment artifacts. Shared by all environments. |
+| `kinesis-orders-pipeline-<env>` | `infra/stack.yaml` | Kinesis Data Stream, Lambda consumer with its role, log group and event source mapping, Firehose with its role, S3 data bucket |
 
 The bootstrap stack exists because `cloudformation package` uploads the Lambda code
-to S3 before the main stack is created, so the bucket cannot be part of the main stack.
+to S3 before an environment stack is created, so the bucket cannot be part of that stack.
 This is the same idea as `cdk bootstrap` in AWS CDK.
 
 ## Deploy
 
 ```bash
-./scripts/deploy.sh
+./scripts/deploy.sh np
+./scripts/deploy.sh pr      # protected: type "pr" to approve
 ```
 
 For each stack, bootstrap first, the script:
@@ -53,18 +108,20 @@ For each stack, bootstrap first, the script:
    - yellow `~ update`: resource changed in place
    - red `- DELETE`: resource removed
    - red `-/+ REPLACE`: resource deleted and created again, losing its data
-3. Shows a **red alert** when the plan deletes or replaces anything.
-4. Asks for approval. Only the exact word `yes` applies the change set;
-   any other answer cancels it and nothing is changed.
+3. Shows a **red alert** when the plan deletes or replaces anything, and a
+   **PRODUCTION** banner for protected environments.
+4. Asks for approval. Only the exact word `yes` (or the environment name for protected
+   environments) applies the change set; any other answer cancels it and nothing is changed.
 5. Waits until the stack is ready. On failure it prints the failed resources and the reason.
 
 Stacks without changes are skipped without a question. Between the two stacks the
 script packages `lambda/consumer` and uploads it to the artifacts bucket.
 
-At the end it prints the outputs of the main stack:
+At the end it prints the outputs of the environment stack:
 
 | Output | Meaning |
 |---|---|
+| `Environment` | Environment code |
 | `StreamName`, `StreamArn` | Kinesis Data Stream |
 | `ConsumerFunctionName` | Lambda consumer |
 | `FirehoseName` | Firehose delivery stream |
@@ -72,28 +129,41 @@ At the end it prints the outputs of the main stack:
 
 ### Non-interactive deploy
 
-For CI pipelines, skips the approval question (the plan is still printed):
+For CI pipelines, skips the approval question (the plan is still printed).
+Not allowed for protected environments.
 
 ```bash
-./scripts/deploy.sh --auto-approve
+./scripts/deploy.sh np --auto-approve
 ```
 
-### Big order threshold
+### Change environment settings
 
-The Lambda consumer flags orders with a total at or above `BigOrderThreshold` (default 500):
+Edit the environment in `infra/environments.json`, for example `BigOrderThreshold`,
+and run `./scripts/deploy.sh <env>`. The plan shows which resources change.
 
-```bash
-BIG_ORDER_THRESHOLD=300 ./scripts/deploy.sh
-```
+## Point the API at an environment
 
-## Verify
-
-Run the API and send test orders:
+The API takes the environment from the `APP_ENVIRONMENT` variable (default `np`)
+and derives the stream name `kinesis-orders-pipeline-<env>-stream` from it,
+using the same convention as the template. No Spring profiles, the same jar runs everywhere.
 
 ```bash
 cd api
-./mvnw spring-boot:run
+./mvnw spring-boot:run                      # np
+APP_ENVIRONMENT=pr ./mvnw spring-boot:run   # pr
 ```
+
+The startup log states the target:
+
+```
+Environment: np | Kinesis stream: kinesis-orders-pipeline-np-stream | region: eu-west-2
+```
+
+`KINESIS_STREAM_NAME` overrides the derived name if ever needed.
+
+## Verify
+
+With the API running against the environment, send test orders:
 
 ```bash
 curl -s -X POST "http://localhost:8080/api/orders/simulate?count=200"
@@ -102,14 +172,14 @@ curl -s -X POST "http://localhost:8080/api/orders/simulate?count=200"
 Lambda alerts appear within seconds:
 
 ```bash
-aws logs tail /aws/lambda/kinesis-orders-pipeline-consumer --follow --region eu-west-2
+aws logs tail /aws/lambda/kinesis-orders-pipeline-np-consumer --since 5m --region eu-west-2
 ```
 
 Files appear in S3 after about a minute (Firehose buffer):
 
 ```bash
 DATA_BUCKET=$(aws cloudformation describe-stacks \
-  --stack-name kinesis-orders-pipeline \
+  --stack-name kinesis-orders-pipeline-np \
   --region eu-west-2 \
   --query "Stacks[0].Outputs[?OutputKey=='DataBucketName'].OutputValue" \
   --output text)
@@ -121,51 +191,55 @@ More checks are in the [commands reference](commands.md).
 
 ## Update
 
-Run the same script after changing a template or the Lambda code:
+Run the same script after changing a template, the environment map or the Lambda code:
 
 ```bash
-./scripts/deploy.sh
+./scripts/deploy.sh np
 ```
 
-- **Template changes** show up in the plan as create, update, delete or replace.
+- **Template and environment changes** show up in the plan as create, update, delete or replace.
 - **Lambda code changes**: `package` names the uploaded zip after a hash of its content,
   so a code change appears as `~ update ConsumerFunction`. Without code changes the
   function is left untouched.
 
-Read the plan carefully when a resource is marked `REPLACE`. Replacing the stream or
+Deploy to `np` first and promote the same change to `pr` once it works.
+Read the plan carefully when a resource is marked `REPLACE`: replacing the stream or
 the data bucket deletes the old one together with its data.
 
 ## Destroy
 
-Remove the application stack (stream, Lambda, Firehose, data bucket and its contents):
+Remove one environment (stream, Lambda, Firehose, data bucket and its contents):
 
 ```bash
-./scripts/destroy.sh
+./scripts/destroy.sh np
+./scripts/destroy.sh pr     # protected: type "pr" to approve
 ```
 
-Remove everything, including the bootstrap stack and the artifacts bucket:
+Remove the shared bootstrap stack and the artifacts bucket, when the project is finished:
 
 ```bash
-./scripts/destroy.sh --all
+./scripts/destroy.sh --bootstrap
 ```
 
-The script lists every resource that will be deleted and the number of objects in each
-bucket, shows a red alert and continues only after you type `yes`. Buckets are emptied
-first, because CloudFormation cannot delete a bucket that still contains objects.
-Stacks that do not exist are skipped, so running it twice is safe.
+`--bootstrap` refuses to run while any environment stack from the map still exists.
 
-For CI pipelines: `./scripts/destroy.sh --auto-approve` (combine with `--all` if needed).
+The script lists every resource that will be deleted and the number of objects in the
+bucket, shows a red alert and continues only after approval. Buckets are emptied first,
+because CloudFormation cannot delete a bucket that still contains objects.
+A stack that does not exist is skipped, so running it twice is safe.
+
+For CI pipelines: `./scripts/destroy.sh np --auto-approve` (not allowed for protected environments).
 
 ## What the scripts do under the hood
 
-The scripts only wrap standard AWS CLI calls. Doing the same by hand:
+The scripts only wrap standard AWS CLI calls. Deploying an update of `np` by hand:
 
 ```bash
-STACK=kinesis-orders-pipeline
+ENVIRONMENT=np
 REGION=eu-west-2
 
 ARTIFACTS_BUCKET=$(aws cloudformation describe-stacks \
-  --stack-name "${STACK}-bootstrap" \
+  --stack-name kinesis-orders-pipeline-bootstrap \
   --region "$REGION" \
   --query "Stacks[0].Outputs[?OutputKey=='ArtifactsBucketName'].OutputValue" \
   --output text)
@@ -177,27 +251,32 @@ aws cloudformation package \
   --region "$REGION"
 
 aws cloudformation create-change-set \
-  --stack-name "$STACK" \
+  --stack-name "kinesis-orders-pipeline-${ENVIRONMENT}" \
   --change-set-name manual-deploy \
   --change-set-type UPDATE \
   --template-body file://infra/packaged-stack.yaml \
   --capabilities CAPABILITY_IAM \
+  --tags "Key=Project,Value=kinesis-orders-pipeline" "Key=Environment,Value=${ENVIRONMENT}" \
+  --parameters "ParameterKey=Environment,ParameterValue=${ENVIRONMENT}" \
   --region "$REGION"
 
 aws cloudformation wait change-set-create-complete \
-  --stack-name "$STACK" --change-set-name manual-deploy --region "$REGION"
+  --stack-name "kinesis-orders-pipeline-${ENVIRONMENT}" --change-set-name manual-deploy --region "$REGION"
 
 aws cloudformation describe-change-set \
-  --stack-name "$STACK" --change-set-name manual-deploy --region "$REGION" \
+  --stack-name "kinesis-orders-pipeline-${ENVIRONMENT}" --change-set-name manual-deploy --region "$REGION" \
   --query "Changes[].ResourceChange.[Action, LogicalResourceId, ResourceType, Replacement]" \
   --output table
 
 aws cloudformation execute-change-set \
-  --stack-name "$STACK" --change-set-name manual-deploy --region "$REGION"
+  --stack-name "kinesis-orders-pipeline-${ENVIRONMENT}" --change-set-name manual-deploy --region "$REGION"
 
-aws cloudformation wait stack-update-complete --stack-name "$STACK" --region "$REGION"
+aws cloudformation wait stack-update-complete \
+  --stack-name "kinesis-orders-pipeline-${ENVIRONMENT}" --region "$REGION"
 ```
 
+- The script also passes every value from `parameters` in `infra/environments.json`;
+  parameters left out here fall back to the template defaults.
 - Use `--change-set-type CREATE` when the stack does not exist yet.
 - `CAPABILITY_IAM` confirms that the template may create IAM roles.
 - `infra/packaged-stack.yaml` is a build artifact and is ignored by git.
@@ -206,16 +285,20 @@ aws cloudformation wait stack-update-complete --stack-name "$STACK" --region "$R
 
 | Symptom | Cause and fix |
 |---|---|
-| `Stack ... is in ROLLBACK_COMPLETE` | The first creation failed and was rolled back. Such a stack cannot be updated: run `./scripts/destroy.sh`, fix the cause, deploy again. |
+| `Unknown or missing environment` | The environment is not a key in `infra/environments.json`. The message lists the available ones. |
+| `--auto-approve is not allowed for protected environment` | Intended. Deploy protected environments interactively. |
+| `Stack ... is in ROLLBACK_COMPLETE` | The first creation failed and was rolled back. Such a stack cannot be updated: run `./scripts/destroy.sh <env>`, fix the cause, deploy again. |
 | `Stack ... is busy (..._IN_PROGRESS)` | Another operation is running. Wait for it to finish (CloudFormation console, Events tab). |
 | Stack stuck in `REVIEW_IN_PROGRESS` | A change set for a new stack was created but never executed. `deploy.sh` reuses it; `destroy.sh` removes it. |
 | Deploy fails, `CREATE_FAILED` on a resource | The script prints the failed events. Full history: see [Show stack events](commands.md#show-stack-events). |
 | `DELETE_FAILED` on a bucket | The bucket was not empty, for example after deleting the stack outside the script. Empty the bucket and run `./scripts/destroy.sh` again. |
+| `The bootstrap stack is shared` | `destroy.sh --bootstrap` found environment stacks. Destroy them first. |
+| API returns 500 with `ResourceNotFoundException` | The stack for `APP_ENVIRONMENT` does not exist. Deploy it or point the API at another environment. |
 | `ExpiredToken` or `InvalidClientTokenId` | AWS credentials expired or are missing. Refresh them and check with `aws sts get-caller-identity`. |
 
 ## Costs
 
-The Kinesis shard and Firehose are billed per hour even without traffic. Lambda,
-S3 and CloudWatch Logs cost close to nothing at this scale. Run `./scripts/destroy.sh`
-when you stop working; the bootstrap stack can stay, it only stores small zip files
-that expire after 30 days.
+Each environment has its own Kinesis shard and Firehose, both billed per hour even
+without traffic. Lambda, S3 and CloudWatch Logs cost close to nothing at this scale.
+Run `./scripts/destroy.sh <env>` when an environment is not needed; the bootstrap stack
+can stay, it only stores small zip files that expire after 30 days.

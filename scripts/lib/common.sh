@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Shared helpers for deploy.sh and destroy.sh: colours, Terraform-style confirmation
-# and small CloudFormation queries. Sourced, never executed directly.
+# Shared helpers for deploy.sh, destroy.sh and read-stream.sh: environment map,
+# colours, Terraform-style confirmation and small CloudFormation queries.
+# Sourced, never executed directly.
 
 # shellcheck disable=SC2034  # constants used by the scripts that source this file
 PROJECT_NAME="kinesis-orders-pipeline"
 REGION="${AWS_REGION:-eu-west-2}"
 # shellcheck disable=SC2034
 BOOTSTRAP_STACK="${PROJECT_NAME}-bootstrap"
-# shellcheck disable=SC2034
-MAIN_STACK="${PROJECT_NAME}"
+ENVIRONMENTS_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/infra/environments.json"
 
 # Colours only when writing to a terminal, so logs and CI output stay clean.
 if [[ -t 1 ]]; then
@@ -38,21 +38,62 @@ danger_banner() {
   echo
 }
 
-# Asks for explicit approval like `terraform apply`: only the exact word "yes" continues.
-# AUTO_APPROVE=true (set by --auto-approve) skips the question, for CI use.
+# Environment names defined in infra/environments.json, one per line.
+environment_names() {
+  jq -r 'keys[]' "$ENVIRONMENTS_FILE"
+}
+
+# Validates the environment and sets ENVIRONMENT, MAIN_STACK and PROTECTED.
+# Protected environments (production) require typing their name to approve
+# and cannot be changed with --auto-approve.
+load_environment() {
+  local name="${1:-}"
+  if [[ -z "$name" ]] || ! jq -e --arg env "$name" 'has($env)' "$ENVIRONMENTS_FILE" > /dev/null; then
+    error "Unknown or missing environment: '${name}'."
+    error "Available environments: $(environment_names | paste -sd ',' - | sed 's/,/, /g')"
+    exit 1
+  fi
+  ENVIRONMENT="$name"
+  MAIN_STACK="${PROJECT_NAME}-${ENVIRONMENT}"
+  PROTECTED=$(jq -r --arg env "$ENVIRONMENT" '.[$env].protected // false' "$ENVIRONMENTS_FILE")
+}
+
+# CloudFormation parameters of the environment as Key=Value lines, plus Environment itself.
+environment_parameters() {
+  echo "Environment=${ENVIRONMENT}"
+  jq -r --arg env "$ENVIRONMENT" '.[$env].parameters // {} | to_entries[] | "\(.key)=\(.value)"' "$ENVIRONMENTS_FILE"
+}
+
+production_banner() {
+  danger_banner \
+    "PRODUCTION: environment '${ENVIRONMENT}' is protected." \
+    "Changes affect live resources and data." \
+    "To approve, type the environment name '${ENVIRONMENT}' instead of 'yes'."
+}
+
+# Refuses --auto-approve for protected environments.
+guard_auto_approve() {
+  if [[ "${AUTO_APPROVE:-false}" == "true" && "${PROTECTED:-false}" == "true" ]]; then
+    error "--auto-approve is not allowed for protected environment '${ENVIRONMENT}'."
+    exit 1
+  fi
+}
+
+# Asks for explicit approval like `terraform apply`. The expected answer is "yes",
+# or the environment name for protected environments. AUTO_APPROVE=true skips the question.
 confirm() {
-  local question="$1"
+  local question="$1" expected="${2:-yes}"
   if [[ "${AUTO_APPROVE:-false}" == "true" ]]; then
     warn "Auto-approved (--auto-approve)."
     return 0
   fi
   echo "${BOLD}${question}${RESET}"
-  echo "  Only 'yes' will be accepted to approve."
+  echo "  Only '${expected}' will be accepted to approve."
   echo
   local answer
   read -r -p "  Enter a value: " answer
   echo
-  [[ "$answer" == "yes" ]]
+  [[ "$answer" == "$expected" ]]
 }
 
 stack_status() {
