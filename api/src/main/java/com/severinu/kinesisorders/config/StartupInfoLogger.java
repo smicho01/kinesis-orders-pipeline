@@ -8,12 +8,14 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 /**
- * Logs the target environment and Kinesis stream once the application has started.
+ * Logs the application version, target environment and Kinesis stream once the
+ * application has started.
  *
  * <p>The environment is selected with the APP_ENVIRONMENT variable rather than
  * Spring profiles, so the same jar runs anywhere and the runtime decides where data goes.
- * Stating the target in the startup log is the quickest check when data lands
- * in the wrong place.
+ * The version comes from pom.xml through Maven resource filtering
+ * ({@code @project.version@} in application.yml), so it is never maintained by hand.
+ * Stating both in the startup log is the quickest check of what runs where.
  */
 @Component
 public class StartupInfoLogger {
@@ -21,17 +23,20 @@ public class StartupInfoLogger {
     private static final Logger log = LoggerFactory.getLogger(StartupInfoLogger.class);
 
     private final String environment;
+    private final String version;
     private final KinesisProperties kinesisProperties;
 
     public StartupInfoLogger(@Value("${app.environment}") String environment,
+                             @Value("${app.version}") String version,
                              KinesisProperties kinesisProperties) {
         this.environment = environment;
+        this.version = version;
         this.kinesisProperties = kinesisProperties;
     }
 
     @EventListener(ApplicationReadyEvent.class)
     public void logPublishingTarget() {
-        log.info("Environment: {} | Kinesis stream: {} | region: {}",
-                environment, kinesisProperties.streamName(), kinesisProperties.region());
+        log.info("Version: {} | Environment: {} | Kinesis stream: {} | region: {}",
+                version, environment, kinesisProperties.streamName(), kinesisProperties.region());
     }
 }

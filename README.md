@@ -16,7 +16,7 @@ environments (`np` non-prod, `pr` prod), each created and removed with one comma
                  ▼
      ┌───────────────────────┐   PutRecord / PutRecords    ┌──────────────────────────┐
      │   Spring Boot API     │ ──────────────────────────▶ │   Kinesis Data Stream    │
-     │   (local, later EC2)  │   retry with backoff+jitter │   1 shard, key=customerId│
+     │   (EC2 or local)      │   retry with backoff+jitter │   1 shard, key=customerId│
      └───────────────────────┘                             └────────────┬─────────────┘
                                                                         │
                                             ┌───────────────────────────┴───────────────────────┐
@@ -39,7 +39,7 @@ environments (`np` non-prod, `pr` prod), each created and removed with one comma
 - Amazon Athena with AWS Glue Data Catalog and partition projection
 - Amazon CloudWatch Logs and Logs Insights
 - AWS CloudFormation (all infrastructure as code)
-- Planned: Amazon EC2
+- Amazon EC2 (Amazon Linux 2023, systemd) with AWS Systems Manager instead of SSH
 
 ## Repository structure
 
@@ -109,6 +109,11 @@ environments (`np` non-prod, `pr` prod), each created and removed with one comma
   date filters scan only the matching folders. Athena counts of big orders match the
   BIG_ORDER alerts logged by Lambda, which confirms both consumers receive the same data.
   Analytics queries are versioned in the template as saved queries.
+- **EC2 without SSH or stored keys.** The instance has no port 22 and no key pair: shell
+  access and restarts go through AWS Systems Manager. Port 8080 is open only to the
+  deployer's detected IP, which is passed at deploy time and never committed. The API runs
+  as an unprivileged systemd service, and a `CreationPolicy` with `cfn-signal` makes a
+  deploy succeed only once the API passes its health check.
 - **No credentials in code.** The AWS SDK default credentials chain uses the local profile
   during development and the instance role on EC2.
 
@@ -117,8 +122,9 @@ environments (`np` non-prod, `pr` prod), each created and removed with one comma
 Prerequisites: Java 21, AWS CLI v2 with credentials, Python 3, `jq`. Region: `eu-west-2`.
 
 1. Deploy the non-prod environment: `./scripts/deploy.sh np` (review the plan, type `yes`)
-2. Run the API against it: `cd api && APP_ENVIRONMENT=np ./mvnw spring-boot:run`
-3. Send orders: `curl -X POST "http://localhost:8080/api/orders/simulate?count=200"`
+2. The API runs on EC2; the deploy prints its address as `ApiUrl`. Locally instead:
+   `cd api && APP_ENVIRONMENT=np ./mvnw spring-boot:run`
+3. Send orders: `curl -X POST "<ApiUrl>/api/orders/simulate?count=200"`
 4. Watch the consumer: `aws logs tail /aws/lambda/kinesis-orders-pipeline-np-consumer --follow --region eu-west-2`
 
 Each environment's Kinesis shard and Firehose are billed per hour even when idle. Remove an
@@ -136,7 +142,7 @@ environment with `./scripts/destroy.sh np`. Environments, updates and troublesho
 - [x] One-command deploy and destroy with plan and confirmation
 - [x] Multiple environments (np, pr) from one template
 - [x] Athena table and analytics queries
-- [ ] API deployed on EC2
+- [x] API deployed on EC2
 
 ## Documentation
 

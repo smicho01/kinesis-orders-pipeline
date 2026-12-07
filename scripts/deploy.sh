@@ -183,12 +183,66 @@ aws cloudformation package \
   --output-template-file infra/packaged-stack.yaml \
   --region "$REGION" > /dev/null
 
+info "Building the API jar"
+(cd api && ./mvnw -q -DskipTests package)
+API_JAR=$(find api/target -maxdepth 1 -name '*.jar' ! -name '*-plain.jar' | head -n 1)
+if [[ -z "$API_JAR" ]]; then
+  error "No jar found in api/target after the build."
+  exit 1
+fi
+
+API_JAR_KEY="api/${ENVIRONMENT}/kinesis-orders-api.jar"
+info "Uploading ${API_JAR} to s3://${ARTIFACTS_BUCKET}/${API_JAR_KEY}"
+aws s3 cp "$API_JAR" "s3://${ARTIFACTS_BUCKET}/${API_JAR_KEY}" --region "$REGION" --only-show-errors
+
+# The API is reachable only from one address. API_ALLOWED_CIDR overrides the
+# detected public IP, so the address never has to be stored in the repository.
+if [[ -n "${API_ALLOWED_CIDR:-}" ]]; then
+  ALLOWED_CIDR="$API_ALLOWED_CIDR"
+else
+  ALLOWED_CIDR="$(curl -sf https://checkip.amazonaws.com | tr -d '[:space:]')/32"
+fi
+info "API access allowed from ${ALLOWED_CIDR}"
+
 # while-read instead of mapfile: macOS ships bash 3.2, which has no mapfile.
 MAIN_PARAMETERS=()
 while IFS= read -r parameter; do
   MAIN_PARAMETERS+=("$parameter")
 done < <(environment_parameters)
+MAIN_PARAMETERS+=("ArtifactsBucketName=${ARTIFACTS_BUCKET}" "ApiAllowedCidr=${ALLOWED_CIDR}")
+
+MAIN_STACK_EXISTED=false
+[[ "$(stack_status "$MAIN_STACK")" =~ _COMPLETE$ ]] && MAIN_STACK_EXISTED=true
+
 deploy_stack "$MAIN_STACK" infra/packaged-stack.yaml "$PROTECTED" "$ENVIRONMENT" "${MAIN_PARAMETERS[@]}"
+
+# User data runs only on the first boot, so an existing instance does not pick up the
+# new jar by itself. SSM Run Command restarts the service (which downloads the jar
+# before every start) and waits for the health check. No SSH, no open port 22.
+# A freshly created instance already runs the uploaded jar, so it is skipped.
+if [[ "$MAIN_STACK_EXISTED" == "true" ]]; then
+  INSTANCE_ID=$(stack_output "$MAIN_STACK" ApiInstanceId)
+  info "Restarting the API on ${INSTANCE_ID} to load the new jar"
+  # shellcheck disable=SC2016  # $(seq ...) must run on the instance, not locally
+  COMMAND_ID=$(aws ssm send-command \
+    --instance-ids "$INSTANCE_ID" \
+    --document-name AWS-RunShellScript \
+    --comment "Restart kinesis-orders-api with the new jar" \
+    --parameters 'commands=["systemctl restart kinesis-orders-api","for attempt in $(seq 1 18); do curl -sf http://localhost:8080/actuator/health && exit 0; sleep 5; done; exit 1"]' \
+    --region "$REGION" \
+    --query "Command.CommandId" \
+    --output text)
+
+  if aws ssm wait command-executed --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --region "$REGION"; then
+    success "API restarted and healthy."
+  else
+    error "API restart failed. Output of the command on the instance:"
+    aws ssm get-command-invocation \
+      --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --region "$REGION" \
+      --query "[StandardOutputContent, StandardErrorContent]" --output text >&2 || true
+    exit 1
+  fi
+fi
 
 aws cloudformation describe-stacks \
   --stack-name "$MAIN_STACK" \

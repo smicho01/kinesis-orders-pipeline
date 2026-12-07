@@ -6,7 +6,8 @@
       "StreamRetentionHours": 24,
       "BigOrderThreshold": 500,
       "LogRetentionDays": 7,
-      "DataRetentionDays": 30
+      "DataRetentionDays": 30,
+      "ApiInstanceType": "t3.small"
     }
   },
   "pr": {
@@ -16,7 +17,8 @@
       "StreamRetentionHours": 24,
       "BigOrderThreshold": 500,
       "LogRetentionDays": 30,
-      "DataRetentionDays": 90
+      "DataRetentionDays": 90,
+      "ApiInstanceType": "t3.small"
     }
   }
 }

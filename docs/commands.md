@@ -27,6 +27,7 @@ export APP_ENVIRONMENT=np
   - [CloudWatch Logs Insights](#cloudwatch-logs-insights)
 - [Firehose and S3](#firehose-and-s3)
 - [Athena](#athena)
+- [API on EC2](#api-on-ec2)
 
 ## CloudFormation
 
@@ -539,4 +540,91 @@ aws athena get-query-execution --query-execution-id "$QUERY_ID" --region eu-west
 aws athena list-named-queries \
   --work-group "kinesis-orders-pipeline-${APP_ENVIRONMENT}" \
   --region eu-west-2
+```
+
+## API on EC2
+
+Each environment runs the API on an EC2 instance (Amazon Linux 2023, Java 21) as the
+systemd service `kinesis-orders-api`, under the unprivileged user `kinesisapi`.
+Port 8080 is open only to the address detected by `deploy.sh`. There is no SSH:
+shell access and commands go through AWS Systems Manager (SSM).
+
+### Call the API on EC2
+
+```bash
+API_URL=$(aws cloudformation describe-stacks \
+  --stack-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}" \
+  --region eu-west-2 \
+  --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" \
+  --output text)
+
+curl "$API_URL/actuator/health"
+curl -s -X POST "$API_URL/api/orders/simulate?count=200"
+```
+
+### Open a shell on the instance (Session Manager)
+
+Requires the Session Manager plugin for the AWS CLI, once:
+`brew install --cask session-manager-plugin`. Alternatively: EC2 console,
+the instance, Connect, Session Manager.
+
+```bash
+INSTANCE_ID=$(aws cloudformation describe-stacks \
+  --stack-name "kinesis-orders-pipeline-${APP_ENVIRONMENT}" \
+  --region eu-west-2 \
+  --query "Stacks[0].Outputs[?OutputKey=='ApiInstanceId'].OutputValue" \
+  --output text)
+
+aws ssm start-session --target "$INSTANCE_ID" --region eu-west-2
+```
+
+### On the instance
+
+Service status:
+
+```bash
+sudo systemctl status kinesis-orders-api
+```
+
+Application logs (`-o cat` prints the log lines without the journal prefix, `-f` follows):
+
+```bash
+sudo journalctl -u kinesis-orders-api -o cat --no-pager | grep "Environment:"
+sudo journalctl -u kinesis-orders-api -o cat -f
+```
+
+First-boot log of the user data script (installation, health check, `cfn-signal`):
+
+```bash
+sudo tail -50 /var/log/cloud-init-output.log
+```
+
+User running the JVM (should be `kinesisapi`, not root):
+
+```bash
+ps -o user,pid,cmd -C java
+```
+
+Restart the service; it downloads the current jar from S3 before starting:
+
+```bash
+sudo systemctl restart kinesis-orders-api
+```
+
+### Run a command without opening a shell (SSM Run Command)
+
+The same mechanism `deploy.sh` uses to restart the API after uploading a new jar.
+
+```bash
+COMMAND_ID=$(aws ssm send-command \
+  --instance-ids "$INSTANCE_ID" \
+  --document-name AWS-RunShellScript \
+  --parameters 'commands=["systemctl is-active kinesis-orders-api"]' \
+  --region eu-west-2 \
+  --query "Command.CommandId" --output text)
+
+aws ssm wait command-executed --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" --region eu-west-2
+
+aws ssm get-command-invocation --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" \
+  --region eu-west-2 --query "StandardOutputContent" --output text
 ```

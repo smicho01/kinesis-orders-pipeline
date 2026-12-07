@@ -7,6 +7,7 @@ spring:
 
 app:
   environment: ${APP_ENVIRONMENT:np}
+  version: '@project.version@'
   kinesis:
     stream-name: ${KINESIS_STREAM_NAME:kinesis-orders-pipeline-${app.environment}-stream}
     region: ${AWS_REGION:eu-west-2}

@@ -10,6 +10,7 @@ Everything is created by CloudFormation stacks and two scripts; there are no man
 - [What gets deployed](#what-gets-deployed)
 - [Deploy](#deploy)
 - [Point the API at an environment](#point-the-api-at-an-environment)
+- [API on EC2](#api-on-ec2)
 - [Verify](#verify)
 - [Update](#update)
 - [Destroy](#destroy)
@@ -20,7 +21,10 @@ Everything is created by CloudFormation stacks and two scripts; there are no man
 ## Prerequisites
 
 - AWS CLI v2 configured with credentials allowed to manage CloudFormation, IAM, Kinesis,
-  Lambda, Firehose, S3 and CloudWatch Logs
+  Lambda, Firehose, S3, CloudWatch Logs, Glue, Athena, EC2 and SSM
+- Java 21 (the script builds the API jar)
+- Session Manager plugin for the AWS CLI, only to open a shell on the instance:
+  `brew install --cask session-manager-plugin`
 - `jq` (reads the environment map)
 - Bash, including the bash 3.2 shipped with macOS
 - Region: `eu-west-2` by default, override with `AWS_REGION`
@@ -80,6 +84,8 @@ The code must be 2 to 4 lowercase letters (validated by the template).
 | Data bucket | `kinesis-orders-pipeline-<env>-data-<account-id>` |
 | Glue database | `kinesis_orders_<env>` (Glue allows no dashes) |
 | Athena workgroup | `kinesis-orders-pipeline-<env>` |
+| API instance (Name tag) | `kinesis-orders-pipeline-<env>-api` |
+| API jar in the artifacts bucket | `api/<env>/kinesis-orders-api.jar` |
 
 All resources are tagged with `Project=kinesis-orders-pipeline` and `Environment=<env>`,
 so costs can be filtered per environment in AWS Cost Explorer.
@@ -89,7 +95,7 @@ so costs can be filtered per environment in AWS Cost Explorer.
 | Stack | Template | Resources |
 |---|---|---|
 | `kinesis-orders-pipeline-bootstrap` | `infra/bootstrap.yaml` | S3 bucket `kinesis-orders-pipeline-artifacts-<account-id>-<region>` for deployment artifacts. Shared by all environments. |
-| `kinesis-orders-pipeline-<env>` | `infra/stack.yaml` | Kinesis Data Stream, Lambda consumer with its role, log group and event source mapping, Firehose with its role, S3 data bucket, Glue database and table, Athena workgroup with saved queries |
+| `kinesis-orders-pipeline-<env>` | `infra/stack.yaml` | Kinesis Data Stream, Lambda consumer with its role, log group and event source mapping, Firehose with its role, S3 data bucket, Glue database and table, Athena workgroup with saved queries, EC2 instance running the API with its role and security group |
 
 The bootstrap stack exists because `cloudformation package` uploads the Lambda code
 to S3 before an environment stack is created, so the bucket cannot be part of that stack.
@@ -116,8 +122,16 @@ For each stack, bootstrap first, the script:
    environments) applies the change set; any other answer cancels it and nothing is changed.
 5. Waits until the stack is ready. On failure it prints the failed resources and the reason.
 
-Stacks without changes are skipped without a question. Between the two stacks the
-script packages `lambda/consumer` and uploads it to the artifacts bucket.
+Stacks without changes are skipped without a question. Between the two stacks the script:
+
+- packages `lambda/consumer` and uploads it to the artifacts bucket,
+- builds the API jar (`./mvnw package`) and uploads it to `api/<env>/kinesis-orders-api.jar`,
+- detects your public IP (`https://checkip.amazonaws.com`) and allows only that address
+  to reach the API on port 8080. Override with `API_ALLOWED_CIDR=81.2.3.4/32`.
+  The address is passed as a parameter and never stored in the repository.
+
+After updating an existing environment, the script restarts the API through SSM Run Command
+so the instance loads the new jar, and waits for its health check.
 
 At the end it prints the outputs of the environment stack:
 
@@ -129,6 +143,7 @@ At the end it prints the outputs of the environment stack:
 | `FirehoseName` | Firehose delivery stream |
 | `DataBucketName` | S3 bucket with delivered orders and Athena results |
 | `AthenaDatabase`, `AthenaWorkGroup` | Where to run SQL in Athena |
+| `ApiUrl`, `ApiInstanceId` | API on EC2 and its instance |
 
 ### Non-interactive deploy
 
@@ -164,12 +179,45 @@ Environment: np | Kinesis stream: kinesis-orders-pipeline-np-stream | region: eu
 
 `KINESIS_STREAM_NAME` overrides the derived name if ever needed.
 
+## API on EC2
+
+Every environment runs the API on its own EC2 instance:
+
+- **Image**: latest Amazon Linux 2023, resolved at deploy time from the public SSM parameter
+  `/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64`. When AWS publishes
+  a new image, the next plan shows `REPLACE ApiInstance`; the instance holds no data, so
+  replacing it is safe.
+- **Network**: default VPC with a public IP. The security group allows only TCP 8080 from
+  the detected address. No port 22.
+- **Access**: AWS Systems Manager. `aws ssm start-session` opens a shell through the AWS API,
+  controlled by IAM and logged in CloudTrail. No SSH keys exist.
+- **Role**: write to this environment's stream, read this environment's jar, SSM. The AWS SDK
+  in the API uses these credentials automatically.
+- **Startup**: user data runs once on first boot. It installs Java 21 (Amazon Corretto) and the
+  systemd service `kinesis-orders-api`, which runs as the unprivileged user `kinesisapi` with
+  `APP_ENVIRONMENT=<env>` and downloads the current jar from S3 before every start.
+- **Readiness**: a `CreationPolicy` makes CloudFormation wait up to 10 minutes for `cfn-signal`
+  from the instance, sent only after the API answers its health check. A successful deploy
+  therefore means a working API; a failed start rolls the stack back.
+- **Code updates**: user data does not run again, so `deploy.sh` restarts the service through
+  SSM Run Command after uploading a new jar. The restart causes a few seconds of downtime;
+  zero-downtime deployments would need several instances behind a load balancer.
+
+Commands for calling the API, opening a shell and reading logs: [commands reference](commands.md#api-on-ec2).
+
 ## Verify
 
-With the API running against the environment, send test orders:
+Send test orders to the API on EC2:
 
 ```bash
-curl -s -X POST "http://localhost:8080/api/orders/simulate?count=200"
+API_URL=$(aws cloudformation describe-stacks \
+  --stack-name kinesis-orders-pipeline-np \
+  --region eu-west-2 \
+  --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue" \
+  --output text)
+
+curl "$API_URL/actuator/health"
+curl -s -X POST "$API_URL/api/orders/simulate?count=200"
 ```
 
 Lambda alerts appear within seconds:
@@ -297,11 +345,14 @@ aws cloudformation wait stack-update-complete \
 | `DELETE_FAILED` on a bucket | The bucket was not empty, for example after deleting the stack outside the script. Empty the bucket and run `./scripts/destroy.sh` again. |
 | `The bootstrap stack is shared` | `destroy.sh --bootstrap` found environment stacks. Destroy them first. |
 | API returns 500 with `ResourceNotFoundException` | The stack for `APP_ENVIRONMENT` does not exist. Deploy it or point the API at another environment. |
+| `ApiInstance` fails with a timeout waiting for the signal | The API did not become healthy within 10 minutes. The stack rolls back; deploy again and, while the instance is up, read `/var/log/cloud-init-output.log` and `journalctl -u kinesis-orders-api` through Session Manager. |
+| `curl` to `ApiUrl` hangs | Your public IP changed. Run `./scripts/deploy.sh <env>` again; the plan shows `~ update ApiSecurityGroup`. |
+| `start-session` fails with `SessionManagerPlugin is not found` | Install the plugin: `brew install --cask session-manager-plugin`. |
 | `ExpiredToken` or `InvalidClientTokenId` | AWS credentials expired or are missing. Refresh them and check with `aws sts get-caller-identity`. |
 
 ## Costs
 
-Each environment has its own Kinesis shard and Firehose, both billed per hour even
-without traffic. Lambda, S3 and CloudWatch Logs cost close to nothing at this scale.
+Each environment has its own Kinesis shard, Firehose and EC2 instance with a public
+IPv4 address, all billed per hour even without traffic. Lambda, S3 and CloudWatch Logs cost close to nothing at this scale.
 Run `./scripts/destroy.sh <env>` when an environment is not needed; the bootstrap stack
 can stay, it only stores small zip files that expire after 30 days.

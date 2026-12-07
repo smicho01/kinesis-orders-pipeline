@@ -35,6 +35,23 @@ Parameters:
     Default: 30
     MinValue: 1
     Description: Order files in the data bucket are deleted after this many days.
+  ArtifactsBucketName:
+    Type: String
+    Description: Bucket from the bootstrap stack holding the packaged API jar under api/<environment>/.
+  ApiAllowedCidr:
+    Type: String
+    AllowedPattern: "^([0-9]{1,3}\\.){3}[0-9]{1,3}/([0-9]|[1-2][0-9]|3[0-2])$"
+    ConstraintDescription: An IPv4 CIDR block, for example 81.2.3.4/32.
+    Description: Only this address range can reach the API on port 8080.
+  ApiInstanceType:
+    Type: String
+    Default: t3.small
+    AllowedValues: [t3.micro, t3.small, t3.medium]
+    Description: EC2 instance type running the API.
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+    Description: Latest Amazon Linux 2023 AMI, resolved from the public SSM parameter at deploy time.
 
 Resources:
 
@@ -240,6 +257,118 @@ Resources:
         ResultConfiguration:
           OutputLocation: !Sub s3://${DataBucket}/athena-results/
 
+  # Firewall of the API instance: only port 8080, only from ApiAllowedCidr.
+  # No port 22: shell access goes through SSM Session Manager instead of SSH.
+  ApiSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub Kinesis Orders API (${Environment}) - port 8080 from the allowed address only
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          CidrIp: !Ref ApiAllowedCidr
+          Description: API access
+
+  # Role of the API instance: write to this environment's stream, read this
+  # environment's jar, and be managed through SSM. The AWS SDK in the API picks
+  # these credentials up automatically, so no access keys exist anywhere.
+  ApiRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: publish-orders-read-jar
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - kinesis:PutRecord
+                  - kinesis:PutRecords
+                  - kinesis:DescribeStreamSummary
+                Resource: !GetAtt OrdersStream.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub arn:aws:s3:::${ArtifactsBucketName}/api/${Environment}/*
+
+  ApiInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref ApiRole
+
+  # The API server. User data runs once, on first boot: it installs Java 21 and a
+  # systemd service that downloads the current jar from S3 before every start.
+  # CreationPolicy makes CloudFormation wait until the instance reports that the
+  # API answers its health check, so a successful deploy means a working API.
+  ApiInstance:
+    Type: AWS::EC2::Instance
+    CreationPolicy:
+      ResourceSignal:
+        Count: 1
+        Timeout: PT10M
+    Properties:
+      ImageId: !Ref LatestAmiId
+      InstanceType: !Ref ApiInstanceType
+      IamInstanceProfile: !Ref ApiInstanceProfile
+      SecurityGroupIds:
+        - !GetAtt ApiSecurityGroup.GroupId
+      Tags:
+        - Key: Name
+          Value: !Sub ${ProjectName}-${Environment}-api
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+
+          signal() {
+            /opt/aws/bin/cfn-signal --exit-code "$1" --stack ${AWS::StackName} --resource ApiInstance --region ${AWS::Region}
+          }
+          trap 'signal 1' ERR
+
+          dnf install -y java-21-amazon-corretto-headless aws-cfn-bootstrap
+
+          useradd --system --no-create-home --shell /sbin/nologin kinesisapi
+          mkdir -p /opt/kinesis-orders-api
+
+          cat > /etc/systemd/system/kinesis-orders-api.service <<'UNIT'
+          [Unit]
+          Description=Kinesis Orders API
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          User=kinesisapi
+          Environment=APP_ENVIRONMENT=${Environment}
+          Environment=AWS_REGION=${AWS::Region}
+          ExecStartPre=+/usr/bin/aws s3 cp s3://${ArtifactsBucketName}/api/${Environment}/kinesis-orders-api.jar /opt/kinesis-orders-api/app.jar
+          ExecStart=/usr/bin/java -Xmx512m -jar /opt/kinesis-orders-api/app.jar
+          Restart=on-failure
+          RestartSec=5
+
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+
+          systemctl daemon-reload
+          systemctl enable --now kinesis-orders-api
+
+          for attempt in $(seq 1 36); do
+            curl -sf http://localhost:8080/actuator/health && break
+            sleep 5
+          done
+          curl -sf http://localhost:8080/actuator/health
+          signal 0
+
   # Saved queries, visible in the Athena console under Saved queries of the workgroup.
 
   RevenueByCategoryQuery:
@@ -345,3 +474,7 @@ Outputs:
     Value: !Ref AnalyticsDatabase
   AthenaWorkGroup:
     Value: !Ref AnalyticsWorkGroup
+  ApiUrl:
+    Value: !Sub http://${ApiInstance.PublicIp}:8080
+  ApiInstanceId:
+    Value: !Ref ApiInstance
