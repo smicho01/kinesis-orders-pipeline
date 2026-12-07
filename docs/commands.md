@@ -221,6 +221,17 @@ cd api
 ./mvnw spring-boot:run
 ```
 
+### Override configuration with environment variables
+
+Any property from `application.yml` can be overridden without rebuilding.
+Spring maps `app.kinesis.max-retries` to `APP_KINESIS_MAX_RETRIES`
+(upper case, dots and dashes replaced with underscores).
+
+```bash
+cd api
+APP_KINESIS_MAX_RETRIES=8 APP_KINESIS_RETRY_BASE_DELAY=200ms ./mvnw spring-boot:run
+```
+
 ### Health check
 
 ```bash

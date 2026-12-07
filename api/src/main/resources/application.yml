@@ -1,8 +1,13 @@
 spring:
   application:
     name: kinesis-orders-api
+  threads:
+    virtual:
+      enabled: true
 
 app:
   kinesis:
     stream-name: ${KINESIS_STREAM_NAME:kinesis-orders-pipeline-stream}
     region: ${AWS_REGION:eu-west-2}
+    max-retries: 8
+    retry-base-delay: 200ms
