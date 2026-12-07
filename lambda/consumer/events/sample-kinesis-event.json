@@ -1,0 +1,37 @@
+{
+  "Records": [
+    {
+      "eventSource": "aws:kinesis",
+      "eventID": "shardId-000000000000:49680920694538625326883178426117236229735499606922362881",
+      "awsRegion": "eu-west-2",
+      "kinesis": {
+        "partitionKey": "customer-001",
+        "sequenceNumber": "49680920694538625326883178426117236229735499606922362881",
+        "approximateArrivalTimestamp": 1796652133.441,
+        "data": "eyJvcmRlcklkIjoiYTFiMmMzZDQtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwiY3VzdG9tZXJJZCI6ImN1c3RvbWVyLTAwMSIsInByb2R1Y3QiOiJDaGVmIEtuaWZlIiwiY2F0ZWdvcnkiOiJraXRjaGVuIiwicXVhbnRpdHkiOjIsInVuaXRQcmljZSI6NTkuOTAsInRvdGFsQW1vdW50IjoxMTkuODAsImNvdW50cnkiOiJHQiIsImNyZWF0ZWRBdCI6IjIwMjYtMTItMDdUMTQ6MDI6MTMuNDQxNzE3WiJ9Cg=="
+      }
+    },
+    {
+      "eventSource": "aws:kinesis",
+      "eventID": "shardId-000000000000:49680920694538625326883178426117236229735499606922362882",
+      "awsRegion": "eu-west-2",
+      "kinesis": {
+        "partitionKey": "customer-002",
+        "sequenceNumber": "49680920694538625326883178426117236229735499606922362882",
+        "approximateArrivalTimestamp": 1796652181.605,
+        "data": "eyJvcmRlcklkIjoiYTFiMmMzZDQtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAyIiwiY3VzdG9tZXJJZCI6ImN1c3RvbWVyLTAwMiIsInByb2R1Y3QiOiI0SyBNb25pdG9yIiwiY2F0ZWdvcnkiOiJlbGVjdHJvbmljcyIsInF1YW50aXR5IjozLCJ1bml0UHJpY2UiOjMyOS4wMCwidG90YWxBbW91bnQiOjk4Ny4wMCwiY291bnRyeSI6IlBMIiwiY3JlYXRlZEF0IjoiMjAyNi0xMi0wN1QxNDowMzowMS42MDU2NjVaIn0K"
+      }
+    },
+    {
+      "eventSource": "aws:kinesis",
+      "eventID": "shardId-000000000000:49680920694538625326883178426117236229735499606922362883",
+      "awsRegion": "eu-west-2",
+      "kinesis": {
+        "partitionKey": "customer-003",
+        "sequenceNumber": "49680920694538625326883178426117236229735499606922362883",
+        "approximateArrivalTimestamp": 1796652190.000,
+        "data": "bm90IGpzb24K"
+      }
+    }
+  ]
+}

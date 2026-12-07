@@ -273,3 +273,21 @@ wait
 
 Check the stream metrics afterwards: Kinesis console, stream, Monitoring tab,
 "Write throughput exceeded".
+
+## Lambda consumer
+
+### Run the handler locally with a sample event
+
+Invokes the handler the same way Lambda does, using a sample Kinesis event
+with a regular order, a big order and an invalid record.
+
+```bash
+cd lambda/consumer
+python3 -c "import json, handler; handler.handler(json.load(open('events/sample-kinesis-event.json')), None)"
+```
+
+Override the threshold:
+
+```bash
+BIG_ORDER_THRESHOLD=100 python3 -c "import json, handler; handler.handler(json.load(open('events/sample-kinesis-event.json')), None)"
+```
