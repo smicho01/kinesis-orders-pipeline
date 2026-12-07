@@ -4,8 +4,8 @@ A learning project that streams order events from a Spring Boot API through
 Amazon Kinesis Data Streams, processes them with AWS Lambda, delivers them to S3
 via Amazon Data Firehose and analyses them with Athena.
 
-All AWS infrastructure is defined in a single CloudFormation template, so the whole
-environment can be created and removed with one command each.
+All AWS infrastructure is defined in CloudFormation. One template builds any number of
+environments (`np` non-prod, `pr` prod), each created and removed with one command.
 
 ## Architecture
 
@@ -48,7 +48,7 @@ environment can be created and removed with one command each.
 | `api/http/` | Requests for the IntelliJ HTTP client, with response tests |
 | `api/postman/` | Postman collection with the same requests and tests |
 | `lambda/consumer/` | Lambda function consuming the stream and flagging big orders |
-| `infra/` | CloudFormation templates: `bootstrap.yaml` (artifacts bucket) and `stack.yaml` (application) |
+| `infra/` | CloudFormation templates `bootstrap.yaml` (shared artifacts bucket) and `stack.yaml` (one stack per environment), environment map `environments.json` |
 | `scripts/` | `deploy.sh` and `destroy.sh` with plan and confirmation, `read-stream.sh` helper |
 | `docs/` | Project documentation and command reference |
 
@@ -96,6 +96,13 @@ environment can be created and removed with one command each.
   applies it only after the user types `yes`. `destroy.sh` lists everything it will delete
   behind the same confirmation. A bootstrap stack owns the artifacts bucket that
   `cloudformation package` needs before the main stack exists (the same idea as `cdk bootstrap`).
+- **Environments from one template and one map.** Every environment is a stack built from
+  the same `stack.yaml`; differences live in `infra/environments.json`. Resource names carry
+  the environment code, resources are tagged with `Environment`, and protected environments
+  require typing their name to approve changes. Adding an environment means adding a key to the map.
+- **Configuration through environment variables, not profiles.** The API reads `APP_ENVIRONMENT`
+  and derives the stream name with the same naming convention as the template, so one jar runs
+  in every environment and logs its target on startup.
 - **No credentials in code.** The AWS SDK default credentials chain uses the local profile
   during development and the instance role on EC2.
 
@@ -103,13 +110,14 @@ environment can be created and removed with one command each.
 
 Prerequisites: Java 21, AWS CLI v2 with credentials, Python 3, `jq`. Region: `eu-west-2`.
 
-1. Deploy all infrastructure: `./scripts/deploy.sh` (review the plan, type `yes`)
-2. Run the API: `cd api && ./mvnw spring-boot:run`
+1. Deploy the non-prod environment: `./scripts/deploy.sh np` (review the plan, type `yes`)
+2. Run the API against it: `cd api && APP_ENVIRONMENT=np ./mvnw spring-boot:run`
 3. Send orders: `curl -X POST "http://localhost:8080/api/orders/simulate?count=200"`
-4. Watch the consumer: `aws logs tail /aws/lambda/kinesis-orders-pipeline-consumer --follow --region eu-west-2`
+4. Watch the consumer: `aws logs tail /aws/lambda/kinesis-orders-pipeline-np-consumer --follow --region eu-west-2`
 
-The Kinesis shard and Firehose are billed per hour even when idle. Remove them with
-`./scripts/destroy.sh`. Details, updates and troubleshooting: [docs/deployment.md](docs/deployment.md).
+Each environment's Kinesis shard and Firehose are billed per hour even when idle. Remove an
+environment with `./scripts/destroy.sh np`. Environments, updates and troubleshooting:
+[docs/deployment.md](docs/deployment.md).
 
 ## Progress
 
@@ -119,6 +127,8 @@ The Kinesis shard and Firehose are billed per hour even when idle. Remove them w
 - [x] Retry of throttled records with exponential backoff and jitter
 - [x] Lambda consumer flagging big orders
 - [x] Firehose delivery to S3
+- [x] One-command deploy and destroy with plan and confirmation
+- [x] Multiple environments (np, pr) from one template
 - [ ] Athena table and analytics queries
 - [ ] API deployed on EC2
 
