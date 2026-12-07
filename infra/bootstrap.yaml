@@ -1,0 +1,25 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Kinesis Orders Pipeline bootstrap - S3 bucket for deployment artifacts (packaged Lambda code).
+
+Resources:
+
+  # Receives zipped Lambda code from `aws cloudformation package` before the main
+  # stack is deployed, so it has to live in its own stack.
+  # No BucketName: CloudFormation generates a globally unique name.
+  ArtifactsBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-old-artifacts
+            Status: Enabled
+            ExpirationInDays: 30
+
+Outputs:
+  ArtifactsBucketName:
+    Value: !Ref ArtifactsBucket

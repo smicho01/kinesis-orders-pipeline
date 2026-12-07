@@ -48,8 +48,8 @@ environment can be created and removed with one command each.
 | `api/http/` | Requests for the IntelliJ HTTP client, with response tests |
 | `api/postman/` | Postman collection with the same requests and tests |
 | `lambda/consumer/` | Lambda function consuming the stream and flagging big orders |
-| `infra/` | CloudFormation template for all AWS resources |
-| `scripts/` | Helper scripts, e.g. reading every record in a shard |
+| `infra/` | CloudFormation templates: `bootstrap.yaml` (artifacts bucket) and `stack.yaml` (application) |
+| `scripts/` | `deploy.sh` and `destroy.sh` with plan and confirmation, `read-stream.sh` helper |
 | `docs/` | Project documentation and command reference |
 
 ## API
@@ -81,7 +81,8 @@ environment can be created and removed with one command each.
   instead of failing the batch, which would otherwise block the shard. The event source
   mapping additionally limits retries and bisects failing batches.
 - **Structured JSON logs.** Lambda logs one JSON object per line, so CloudWatch Logs Insights
-  can filter and aggregate by fields such as `alert` or `totalAmount`.
+  can filter and aggregate by fields such as `alert` or `totalAmount` without any parsing,
+  e.g. revenue from big orders per product or cold start statistics from `REPORT` lines.
 - **Two independent consumers on one stream.** Lambda and Firehose each keep their own
   position in the shard, so reading does not remove records for the other. They share
   the shard's read limit (2 MB/s, 5 reads/s); more consumers would need Enhanced Fan-Out.
@@ -90,6 +91,11 @@ environment can be created and removed with one command each.
   that a query does not need.
 - **Least privilege for Firehose.** Its role can read only this stream and write only to
   this bucket. The data bucket blocks public access and expires objects after 30 days.
+- **One-command, Terraform-style deployment.** `deploy.sh` creates a CloudFormation change set
+  for each stack, prints the plan with deletions and replacements highlighted in red, and
+  applies it only after the user types `yes`. `destroy.sh` lists everything it will delete
+  behind the same confirmation. A bootstrap stack owns the artifacts bucket that
+  `cloudformation package` needs before the main stack exists (the same idea as `cdk bootstrap`).
 - **No credentials in code.** The AWS SDK default credentials chain uses the local profile
   during development and the instance role on EC2.
 
@@ -97,16 +103,13 @@ environment can be created and removed with one command each.
 
 Prerequisites: Java 21, AWS CLI v2 with credentials, Python 3, `jq`. Region: `eu-west-2`.
 
-1. Create the artifacts bucket and deploy the stack: see
-   [Lambda consumer](docs/commands.md#lambda-consumer) in the commands reference.
+1. Deploy all infrastructure: `./scripts/deploy.sh` (review the plan, type `yes`)
 2. Run the API: `cd api && ./mvnw spring-boot:run`
 3. Send orders: `curl -X POST "http://localhost:8080/api/orders/simulate?count=200"`
 4. Watch the consumer: `aws logs tail /aws/lambda/kinesis-orders-pipeline-consumer --follow --region eu-west-2`
-5. After about a minute, list delivered files:
-   `aws s3 ls s3://kinesis-orders-pipeline-data-<account-id>/orders/ --recursive`
 
-The Kinesis shard is billed per hour even when idle. Remove everything when done:
-see [Cleanup](docs/commands.md#cleanup).
+The Kinesis shard and Firehose are billed per hour even when idle. Remove them with
+`./scripts/destroy.sh`. Details, updates and troubleshooting: [docs/deployment.md](docs/deployment.md).
 
 ## Progress
 
@@ -121,6 +124,7 @@ see [Cleanup](docs/commands.md#cleanup).
 
 ## Documentation
 
+- [Deployment guide](docs/deployment.md)
 - [Commands reference](docs/commands.md)
 - [HTTP requests for IntelliJ](api/http/orders.http)
 - [Postman collection](api/postman/kinesis-orders-api.postman_collection.json)
