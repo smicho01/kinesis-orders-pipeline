@@ -26,7 +26,7 @@ environments (`np` non-prod, `pr` prod), each created and removed with one comma
                               │  logs BIG_ORDER alerts    │                      │  delivers to S3           │
                               └─────────────┬─────────────┘                      └─────────────┬─────────────┘
                                             ▼                                                  ▼
-                                    CloudWatch Logs                                  S3  →  Athena (planned)
+                                    CloudWatch Logs                                  S3  →  Athena
 ```
 
 ## Tech stack
@@ -36,9 +36,10 @@ environments (`np` non-prod, `pr` prod), each created and removed with one comma
 - Amazon Kinesis Data Streams
 - AWS Lambda with a Kinesis event source mapping
 - Amazon Data Firehose with date-partitioned delivery to Amazon S3
+- Amazon Athena with AWS Glue Data Catalog and partition projection
 - Amazon CloudWatch Logs and Logs Insights
 - AWS CloudFormation (all infrastructure as code)
-- Planned: Amazon Athena, Amazon EC2
+- Planned: Amazon EC2
 
 ## Repository structure
 
@@ -103,6 +104,11 @@ environments (`np` non-prod, `pr` prod), each created and removed with one comma
 - **Configuration through environment variables, not profiles.** The API reads `APP_ENVIRONMENT`
   and derives the stream name with the same naming convention as the template, so one jar runs
   in every environment and logs its target on startup.
+- **Athena with partition projection.** The Glue table derives partitions from the
+  `year=/month=/day=` path instead of storing them, so new days are queryable at once and
+  date filters scan only the matching folders. Athena counts of big orders match the
+  BIG_ORDER alerts logged by Lambda, which confirms both consumers receive the same data.
+  Analytics queries are versioned in the template as saved queries.
 - **No credentials in code.** The AWS SDK default credentials chain uses the local profile
   during development and the instance role on EC2.
 
@@ -129,7 +135,7 @@ environment with `./scripts/destroy.sh np`. Environments, updates and troublesho
 - [x] Firehose delivery to S3
 - [x] One-command deploy and destroy with plan and confirmation
 - [x] Multiple environments (np, pr) from one template
-- [ ] Athena table and analytics queries
+- [x] Athena table and analytics queries
 - [ ] API deployed on EC2
 
 ## Documentation

@@ -78,6 +78,8 @@ The code must be 2 to 4 lowercase letters (validated by the template).
 | Lambda log group | `/aws/lambda/kinesis-orders-pipeline-<env>-consumer` |
 | Firehose | `kinesis-orders-pipeline-<env>-firehose` |
 | Data bucket | `kinesis-orders-pipeline-<env>-data-<account-id>` |
+| Glue database | `kinesis_orders_<env>` (Glue allows no dashes) |
+| Athena workgroup | `kinesis-orders-pipeline-<env>` |
 
 All resources are tagged with `Project=kinesis-orders-pipeline` and `Environment=<env>`,
 so costs can be filtered per environment in AWS Cost Explorer.
@@ -87,7 +89,7 @@ so costs can be filtered per environment in AWS Cost Explorer.
 | Stack | Template | Resources |
 |---|---|---|
 | `kinesis-orders-pipeline-bootstrap` | `infra/bootstrap.yaml` | S3 bucket `kinesis-orders-pipeline-artifacts-<account-id>-<region>` for deployment artifacts. Shared by all environments. |
-| `kinesis-orders-pipeline-<env>` | `infra/stack.yaml` | Kinesis Data Stream, Lambda consumer with its role, log group and event source mapping, Firehose with its role, S3 data bucket |
+| `kinesis-orders-pipeline-<env>` | `infra/stack.yaml` | Kinesis Data Stream, Lambda consumer with its role, log group and event source mapping, Firehose with its role, S3 data bucket, Glue database and table, Athena workgroup with saved queries |
 
 The bootstrap stack exists because `cloudformation package` uploads the Lambda code
 to S3 before an environment stack is created, so the bucket cannot be part of that stack.
@@ -125,7 +127,8 @@ At the end it prints the outputs of the environment stack:
 | `StreamName`, `StreamArn` | Kinesis Data Stream |
 | `ConsumerFunctionName` | Lambda consumer |
 | `FirehoseName` | Firehose delivery stream |
-| `DataBucketName` | S3 bucket with delivered orders |
+| `DataBucketName` | S3 bucket with delivered orders and Athena results |
+| `AthenaDatabase`, `AthenaWorkGroup` | Where to run SQL in Athena |
 
 ### Non-interactive deploy
 

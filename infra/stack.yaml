@@ -240,6 +240,94 @@ Resources:
         ResultConfiguration:
           OutputLocation: !Sub s3://${DataBucket}/athena-results/
 
+  # Saved queries, visible in the Athena console under Saved queries of the workgroup.
+
+  RevenueByCategoryQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: revenue-by-category
+      Description: "Orders, items sold, revenue and average order value per category."
+      Database: !Ref AnalyticsDatabase
+      WorkGroup: !Ref AnalyticsWorkGroup
+      QueryString: |
+        SELECT category,
+               count(*)                    AS orders,
+               sum(quantity)               AS items_sold,
+               sum(totalamount)            AS revenue,
+               round(avg(totalamount), 2)  AS avg_order_value
+        FROM orders
+        GROUP BY category
+        ORDER BY revenue DESC;
+
+  TopProductsQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: top-products
+      Description: "Ten products with the highest revenue."
+      Database: !Ref AnalyticsDatabase
+      WorkGroup: !Ref AnalyticsWorkGroup
+      QueryString: |
+        SELECT product, category, sum(quantity) AS items_sold, sum(totalamount) AS revenue
+        FROM orders
+        GROUP BY product, category
+        ORDER BY revenue DESC
+        LIMIT 10;
+
+  RevenueShareByCountryQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: revenue-share-by-country
+      Description: "Revenue per country and its share of the total, using a window function."
+      Database: !Ref AnalyticsDatabase
+      WorkGroup: !Ref AnalyticsWorkGroup
+      QueryString: |
+        SELECT country,
+               sum(totalamount) AS revenue,
+               round(100.0 * sum(totalamount) / sum(sum(totalamount)) OVER (), 1) AS revenue_pct
+        FROM orders
+        GROUP BY country
+        ORDER BY revenue DESC;
+
+  OrdersPerMinuteQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: orders-per-minute
+      Description: "Number of orders per minute of creation time (UTC)."
+      Database: !Ref AnalyticsDatabase
+      WorkGroup: !Ref AnalyticsWorkGroup
+      QueryString: |
+        SELECT date_trunc('minute', from_iso8601_timestamp(createdat)) AS minute,
+               count(*) AS orders
+        FROM orders
+        GROUP BY 1
+        ORDER BY 1;
+
+  BigOrdersQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: big-orders
+      Description: "Orders at or above the big order threshold; should match BIG_ORDER alerts logged by the Lambda consumer."
+      Database: !Ref AnalyticsDatabase
+      WorkGroup: !Ref AnalyticsWorkGroup
+      QueryString: !Sub |
+        SELECT count(*) AS big_orders, sum(totalamount) AS revenue
+        FROM orders
+        WHERE totalamount >= ${BigOrderThreshold};
+
+  TodayOrdersQuery:
+    Type: AWS::Athena::NamedQuery
+    Properties:
+      Name: orders-today
+      Description: "Partition-pruned count for the current UTC day: only that day's folder is scanned."
+      Database: !Ref AnalyticsDatabase
+      WorkGroup: !Ref AnalyticsWorkGroup
+      QueryString: |
+        SELECT count(*) AS orders
+        FROM orders
+        WHERE year  = date_format(current_date, '%Y')
+          AND month = date_format(current_date, '%m')
+          AND day   = date_format(current_date, '%d');
+
 Outputs:
   Environment:
     Value: !Ref Environment

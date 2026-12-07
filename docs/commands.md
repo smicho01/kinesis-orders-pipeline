@@ -26,6 +26,7 @@ export APP_ENVIRONMENT=np
 - [Lambda consumer](#lambda-consumer)
   - [CloudWatch Logs Insights](#cloudwatch-logs-insights)
 - [Firehose and S3](#firehose-and-s3)
+- [Athena](#athena)
 
 ## CloudFormation
 
@@ -492,7 +493,20 @@ immediately; no `MSCK REPAIR TABLE` is needed.
 
 Console: Athena, Query editor, select the workgroup `kinesis-orders-pipeline-<env>`
 (top right; the default `primary` has no result location), then the database
-`kinesis_orders_<env>`.
+`kinesis_orders_<env>`. Ready-made queries are under **Saved queries**:
+
+| Saved query | What it shows |
+|---|---|
+| `revenue-by-category` | Orders, items sold, revenue and average order value per category |
+| `top-products` | Ten products with the highest revenue |
+| `revenue-share-by-country` | Revenue per country and its share of the total (window function) |
+| `orders-per-minute` | Orders per minute of creation time, UTC |
+| `big-orders` | Orders at or above the big order threshold; matches the Lambda BIG_ORDER count |
+| `orders-today` | Count for the current UTC day, scanning only that day's partition |
+
+`createdat` is stored as a string; convert it with `from_iso8601_timestamp(createdat)`.
+Check **Query stats, Data scanned** to see partition pruning: a filter on
+`year`, `month` and `day` reads only the matching folders.
 
 ### Run a query from the CLI
 
@@ -510,4 +524,19 @@ sleep 3
 
 aws athena get-query-results --query-execution-id "$QUERY_ID" --region eu-west-2 \
   --query 'ResultSet.Rows[].Data[].VarCharValue' --output text
+```
+
+### Data scanned by a query
+
+```bash
+aws athena get-query-execution --query-execution-id "$QUERY_ID" --region eu-west-2 \
+  --query 'QueryExecution.Statistics.DataScannedInBytes'
+```
+
+### List saved queries
+
+```bash
+aws athena list-named-queries \
+  --work-group "kinesis-orders-pipeline-${APP_ENVIRONMENT}" \
+  --region eu-west-2
 ```
