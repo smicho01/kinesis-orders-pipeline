@@ -1,0 +1,4 @@
+Parameters:
+  ProjectName:
+    Type: String
+    Default: kinesis-orders-pipeline

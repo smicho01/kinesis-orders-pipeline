@@ -1,0 +1,23 @@
+# Maven build output
+target/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Python (Lambda)
+__pycache__/
+*.pyc
+.venv/
+
+# CloudFormation packaging artifacts
+packaged-*.yaml
+
+# Local secrets and env files
+.env
+*.pem
