@@ -171,6 +171,75 @@ Resources:
           IntervalInSeconds: 60
           SizeInMBs: 1
 
+  # Glue Data Catalog database holding the table definition Athena queries.
+  # Glue names allow only lowercase letters, digits and underscores, hence no dashes.
+  AnalyticsDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Sub kinesis_orders_${Environment}
+        Description: !Sub Order events delivered by Firehose (${Environment}).
+
+  # External table over the newline-delimited JSON files written by Firehose.
+  # Partition projection computes partition locations from the rules below,
+  # so new days are queryable immediately without MSCK REPAIR TABLE or crawlers.
+  # ${!year} escapes Fn::Sub, leaving ${year} for Athena to fill in.
+  OrdersTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref AnalyticsDatabase
+      TableInput:
+        Name: orders
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          classification: json
+          projection.enabled: "true"
+          projection.year.type: integer
+          projection.year.range: "2026,2035"
+          projection.month.type: integer
+          projection.month.range: "1,12"
+          projection.month.digits: "2"
+          projection.day.type: integer
+          projection.day.range: "1,31"
+          projection.day.digits: "2"
+          storage.location.template: !Sub "s3://${DataBucket}/orders/year=${!year}/month=${!month}/day=${!day}/"
+        PartitionKeys:
+          - { Name: year, Type: string }
+          - { Name: month, Type: string }
+          - { Name: day, Type: string }
+        StorageDescriptor:
+          Location: !Sub s3://${DataBucket}/orders/
+          InputFormat: org.apache.hadoop.mapred.TextInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.HiveIgnoreKeyTextOutputFormat
+          SerdeInfo:
+            SerializationLibrary: org.openx.data.jsonserde.JsonSerDe
+          Columns:
+            - { Name: orderid, Type: string }
+            - { Name: customerid, Type: string }
+            - { Name: product, Type: string }
+            - { Name: category, Type: string }
+            - { Name: quantity, Type: int }
+            - { Name: unitprice, Type: "decimal(10,2)" }
+            - { Name: totalamount, Type: "decimal(12,2)" }
+            - { Name: country, Type: string }
+            - { Name: createdat, Type: string }
+
+  # Athena workgroup: fixes where query results are written and enforces it,
+  # so nobody has to configure a results location in the console.
+  AnalyticsWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: !Sub ${ProjectName}-${Environment}
+      Description: !Sub Analytics on order events (${Environment}).
+      RecursiveDeleteOption: true
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        ResultConfiguration:
+          OutputLocation: !Sub s3://${DataBucket}/athena-results/
+
 Outputs:
   Environment:
     Value: !Ref Environment
@@ -184,3 +253,7 @@ Outputs:
     Value: !Ref DataBucket
   FirehoseName:
     Value: !Ref OrdersFirehose
+  AthenaDatabase:
+    Value: !Ref AnalyticsDatabase
+  AthenaWorkGroup:
+    Value: !Ref AnalyticsWorkGroup

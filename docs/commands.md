@@ -482,3 +482,32 @@ aws firehose describe-delivery-stream \
   --region eu-west-2 \
   --query "DeliveryStreamDescription.[DeliveryStreamStatus, Source.KinesisStreamSourceDescription.KinesisStreamARN]"
 ```
+
+## Athena
+
+Each environment has a Glue database `kinesis_orders_<env>` with the table `orders`
+and an Athena workgroup `kinesis-orders-pipeline-<env>` that writes query results to
+`athena-results/` in the data bucket. Partition projection makes new days queryable
+immediately; no `MSCK REPAIR TABLE` is needed.
+
+Console: Athena, Query editor, select the workgroup `kinesis-orders-pipeline-<env>`
+(top right; the default `primary` has no result location), then the database
+`kinesis_orders_<env>`.
+
+### Run a query from the CLI
+
+Queries run asynchronously: start the query, then fetch its results.
+
+```bash
+QUERY_ID=$(aws athena start-query-execution \
+  --work-group "kinesis-orders-pipeline-${APP_ENVIRONMENT}" \
+  --query-execution-context "Database=kinesis_orders_${APP_ENVIRONMENT}" \
+  --query-string "SELECT count(*) AS orders FROM orders" \
+  --region eu-west-2 \
+  --query 'QueryExecutionId' --output text)
+
+sleep 3
+
+aws athena get-query-results --query-execution-id "$QUERY_ID" --region eu-west-2 \
+  --query 'ResultSet.Rows[].Data[].VarCharValue' --output text
+```
