@@ -246,3 +246,19 @@ curl -i -X POST http://localhost:8080/api/orders \
   -H "Content-Type: application/json" \
   -d '{"customerId":"","product":"X","category":"y","quantity":0,"unitPrice":1,"country":"GB"}'
 ```
+
+### Force throttling with parallel batches
+
+Four concurrent batches exceed the shard limit. Responses show `failed > 0`
+(records rejected with `ProvisionedThroughputExceededException` and lost,
+because failed records are not retried).
+
+```bash
+for i in 1 2 3 4; do
+  curl -s -X POST "http://localhost:8080/api/orders/simulate?count=5000" &
+done
+wait
+```
+
+Check the stream metrics afterwards: Kinesis console, stream, Monitoring tab,
+"Write throughput exceeded".
