@@ -73,6 +73,78 @@ Resources:
       MaximumRetryAttempts: 3
       BisectBatchOnFunctionError: true
 
+  # S3 bucket where Firehose delivers order events for Athena.
+  DataBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub ${ProjectName}-data-${AWS::AccountId}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-order-data
+            Status: Enabled
+            ExpirationInDays: 30
+
+  # Role assumed by Firehose: read from this one stream, write to this one bucket.
+  FirehoseRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: firehose.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: read-stream-write-bucket
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - kinesis:DescribeStream
+                  - kinesis:DescribeStreamSummary
+                  - kinesis:GetShardIterator
+                  - kinesis:GetRecords
+                  - kinesis:ListShards
+                Resource: !GetAtt OrdersStream.Arn
+              - Effect: Allow
+                Action:
+                  - s3:AbortMultipartUpload
+                  - s3:GetBucketLocation
+                  - s3:GetObject
+                  - s3:ListBucket
+                  - s3:ListBucketMultipartUploads
+                  - s3:PutObject
+                Resource:
+                  - !GetAtt DataBucket.Arn
+                  - !Sub ${DataBucket.Arn}/*
+
+  # Second consumer of the stream: buffers records and writes them to S3,
+  # partitioned by arrival date (UTC) in Hive style for Athena.
+  OrdersFirehose:
+    Type: AWS::KinesisFirehose::DeliveryStream
+    Properties:
+      DeliveryStreamName: !Sub ${ProjectName}-firehose
+      DeliveryStreamType: KinesisStreamAsSource
+      KinesisStreamSourceConfiguration:
+        KinesisStreamARN: !GetAtt OrdersStream.Arn
+        RoleARN: !GetAtt FirehoseRole.Arn
+      ExtendedS3DestinationConfiguration:
+        BucketARN: !GetAtt DataBucket.Arn
+        RoleARN: !GetAtt FirehoseRole.Arn
+        Prefix: "orders/year=!{timestamp:yyyy}/month=!{timestamp:MM}/day=!{timestamp:dd}/"
+        ErrorOutputPrefix: "errors/!{firehose:error-output-type}/year=!{timestamp:yyyy}/month=!{timestamp:MM}/day=!{timestamp:dd}/"
+        CompressionFormat: UNCOMPRESSED
+        BufferingHints:
+          IntervalInSeconds: 60
+          SizeInMBs: 1
+
 Outputs:
   StreamName:
     Value: !Ref OrdersStream
@@ -80,3 +152,7 @@ Outputs:
     Value: !GetAtt OrdersStream.Arn
   ConsumerFunctionName:
     Value: !Ref ConsumerFunction
+  DataBucketName:
+    Value: !Ref DataBucket
+  FirehoseName:
+    Value: !Ref OrdersFirehose
