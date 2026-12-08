@@ -7,6 +7,33 @@ via Amazon Data Firehose and analyses them with Athena.
 All AWS infrastructure is defined in CloudFormation. One template builds any number of
 environments (`np` non-prod, `pr` prod), each created and removed with one command.
 
+## About this project
+
+This is a **learning project**. It follows one order event end to end through a typical
+AWS streaming pipeline and shows how the pieces fit together in practice:
+
+**Spring Boot API on EC2 → Kinesis Data Streams → Lambda and Amazon Data Firehose → S3 → Athena**
+
+The order use case is deliberately simple. Orders are generated randomly and exist only as
+events; there is no shop database behind them. The value is in the engineering details that
+only show up when the pipeline runs against real AWS services:
+
+- **Producing to Kinesis**: partition keys and ordering per shard, `PutRecords` partial failures,
+  throttling under load and retries with exponential backoff and jitter, measured with load tests
+  that show where retries help (bursts) and where only more shards would (sustained overload).
+- **Two independent consumers on one stream**: a Lambda function reacting within about a second
+  (hot path) and Firehose buffering into S3 for analytics (cold path), each keeping its own
+  position in the shard. Big order counts from both paths match exactly.
+- **Querying the stream's history with SQL**: newline-delimited JSON in Hive-style date partitions,
+  a Glue table with partition projection and Athena queries that scan only the partitions they need.
+- **Running it like a real system**: everything in CloudFormation, multiple environments from one
+  template, Terraform-style deploys with a reviewed plan, an API instance without SSH or stored keys,
+  and deploys that succeed only once the API passes its health check.
+
+A production system would need more: a system of record for orders, idempotent consumers and a
+dead-letter queue, automated tests and CI/CD, alarms, a columnar data format and authenticated
+HTTPS access. These are described in [docs/roadmap.md](docs/roadmap.md).
+
 ## Architecture
 
 ```
@@ -148,9 +175,11 @@ environment with `./scripts/destroy.sh np`. Environments, updates and troublesho
 
 - [Deployment guide](docs/deployment.md)
 - [Commands reference](docs/commands.md)
+- [Roadmap: what a production version would need](docs/roadmap.md)
 - [HTTP requests for IntelliJ](api/http/orders.http)
-- [Postman collection](api/postman/kinesis-orders-api.postman_collection.json)
+- [Postman collection](api/postman/kinesis-orders-api.postman_collection.json) with environments for local, np and pr in [api/postman/environments](api/postman/environments)
 
 ## Status
 
-Work in progress.
+Complete as a learning project (tagged `v1.0`). Development continues in a new project
+that applies the same patterns to a real business problem: demand-based dynamic pricing.
